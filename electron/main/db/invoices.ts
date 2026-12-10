@@ -16,7 +16,7 @@ import type {
   PaymentMode,
 } from '../../../shared/types';
 import { getDb } from './connection';
-import { getSettings } from './settings';
+import { getSettings, markSyncDirty } from './settings';
 
 export { financialYearLabel };
 
@@ -278,7 +278,9 @@ export function saveInvoice(invoice: Invoice): { id: number; invoiceNo: string }
     return { id: invoiceId, invoiceNo };
   });
 
-  return run();
+  const saved = run();
+  markSyncDirty();
+  return saved;
 }
 
 export function listInvoices(filter: InvoiceFilter = {}): InvoiceListRow[] {
@@ -341,10 +343,12 @@ export function cancelInvoice(id: number): void {
   getDb()
     .prepare(`UPDATE invoices SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?`)
     .run(id);
+  markSyncDirty();
 }
 
 export function deleteInvoice(id: number): void {
   getDb().prepare(`DELETE FROM invoices WHERE id = ?`).run(id);
+  markSyncDirty();
 }
 
 /**

@@ -134,14 +134,20 @@ export interface ShopSettings {
   localBackupFolder: string;
 }
 
-export interface FirebaseSettings {
-  projectId: string;
-  apiKey: string;
-  email: string;
-  password: string;
-  /** Collection prefix so several shops can share one Firebase project. */
-  namespace: string;
+export interface GoogleDriveSettings {
   enabled: boolean;
+  /** Automatically upload the database in the background when online. */
+  autoSync: boolean;
+  clientId: string;
+  clientSecret: string;
+  /** OAuth 2.0 refresh token obtained locally; never exported or uploaded. */
+  refreshToken: string;
+  /** Connected Google account email (display only). */
+  accountEmail: string;
+  /** Google Drive folder name where .db backups live. */
+  folderName: string;
+  /** Cached Google Drive folder ID for the backup folder. */
+  folderId: string;
 }
 
 export interface WhatsAppSettings {
@@ -155,7 +161,7 @@ export interface WhatsAppSettings {
 
 export interface AppSettings {
   shop: ShopSettings;
-  firebase: FirebaseSettings;
+  googleDrive: GoogleDriveSettings;
   whatsapp: WhatsAppSettings;
 }
 
@@ -196,8 +202,12 @@ export interface DashboardSummary {
 
 export interface CloudStatus {
   configured: boolean;
+  autoSync: boolean;
+  syncing: boolean;
+  accountEmail: string;
   lastBackupAt: string | null;
   lastSyncAt: string | null;
+  lastError: string | null;
   pendingChanges: number;
 }
 

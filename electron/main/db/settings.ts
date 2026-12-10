@@ -21,7 +21,7 @@ function mergeSettings(stored: unknown): AppSettings {
 
   return {
     shop,
-    firebase: { ...base.firebase, ...(source.firebase ?? {}) },
+    googleDrive: { ...base.googleDrive, ...(source.googleDrive ?? {}) },
     whatsapp: { ...base.whatsapp, ...(source.whatsapp ?? {}) },
   };
 }
@@ -66,4 +66,62 @@ export function setSyncValue(key: string, value: string): void {
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
     )
     .run(key, value);
+}
+
+const UNSYNCED_CHANGES_KEY = 'unsynced_changes';
+
+export function markSyncDirty(): void {
+  getDb()
+    .prepare(
+      `INSERT INTO sync_state (key, value, updated_at) VALUES (?, '1', datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         value = CAST(COALESCE(NULLIF(CAST(value AS INTEGER), 0), CAST(value AS INTEGER)) + 1 AS TEXT),
+         updated_at = datetime('now')`,
+    )
+    .run(UNSYNCED_CHANGES_KEY);
+}
+
+export function getDirtyChangeCount(): number {
+  const raw = getSyncValue(UNSYNCED_CHANGES_KEY);
+  const parsed = raw ? Number.parseInt(raw, 10) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function clearDirtyChanges(syncedUpTo?: number): void {
+  if (typeof syncedUpTo === 'number') {
+    const remaining = Math.max(0, getDirtyChangeCount() - syncedUpTo);
+    setSyncValue(UNSYNCED_CHANGES_KEY, String(remaining));
+  } else {
+    setSyncValue(UNSYNCED_CHANGES_KEY, '0');
+  }
+}
+
+export interface CloudBackupLogEntry {
+  kind: 'manual' | 'auto' | 'emergency' | 'restore';
+  driveFileId: string;
+  fileName: string;
+  checksum: string;
+  sizeBytes: number;
+  invoiceCount: number;
+  customerCount: number;
+  verified: boolean;
+}
+
+export function recordCloudBackup(entry: CloudBackupLogEntry): void {
+  getDb()
+    .prepare(
+      `INSERT INTO cloud_backups
+        (kind, drive_file_id, file_name, checksum, size_bytes, invoice_count, customer_count, verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      entry.kind,
+      entry.driveFileId,
+      entry.fileName,
+      entry.checksum,
+      entry.sizeBytes,
+      entry.invoiceCount,
+      entry.customerCount,
+      entry.verified ? 1 : 0,
+    );
 }

@@ -1,5 +1,5 @@
 import { BrowserWindow, app, ipcMain } from 'electron';
-import { IPC } from '../../shared/api';
+import { IPC, type DriveConnectRequest } from '../../shared/api';
 import type {
   AppSettings,
   Customer,
@@ -32,11 +32,18 @@ import {
   cloudBackup,
   cloudRestore,
   cloudStatus,
+  disconnectDriveAccount,
   emergencyBackupAndClear,
   exportLocalBackup,
   importLocalBackup,
+  notifyLocalDataChanged,
+  notifyOnlineStatus,
+  onCloudStatusChange,
+  saveDriveConnection,
+  scheduleNextAutoSync,
 } from './services/backup';
 import { clearCloudSession, testCloudConnection } from './services/cloud';
+import { connectGoogleDriveOAuth } from './services/googleAuth';
 import {
   buildInvoiceHtml,
   exportInvoicePdf,
@@ -78,6 +85,14 @@ function focusedWindow(): BrowserWindow | null {
 }
 
 export function registerIpcHandlers(): void {
+  onCloudStatusChange((status) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.backupStatusChanged, status);
+      }
+    }
+  });
+
   // ------------------------------------------------------------------- app
   ipcMain.handle(IPC.appVersion, () => app.getVersion());
   ipcMain.handle(IPC.appPlatform, () => process.platform);
@@ -89,8 +104,9 @@ export function registerIpcHandlers(): void {
     IPC.settingsSave,
     guarded((_event: unknown, settings: AppSettings) => {
       const saved = saveSettings(settings);
-      // Credentials may have changed — drop any cached Firebase token.
+      // Credentials may have changed — drop any cached Google OAuth token.
       clearCloudSession();
+      scheduleNextAutoSync();
       return saved;
     }),
   );
@@ -102,12 +118,17 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.customersGet, (_event, id: number) => getCustomer(id));
   ipcMain.handle(
     IPC.customersSave,
-    guarded((_event: unknown, customer: Customer) => saveCustomer(customer)),
+    guarded((_event: unknown, customer: Customer) => {
+      const saved = saveCustomer(customer);
+      notifyLocalDataChanged();
+      return saved;
+    }),
   );
   ipcMain.handle(
     IPC.customersRemove,
     guarded((_event: unknown, id: number) => {
       deleteCustomer(id);
+      notifyLocalDataChanged();
     }),
   );
   ipcMain.handle(IPC.customersHistory, (_event, id: number) => customerHistory(id));
@@ -118,18 +139,24 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.invoicesGet, (_event, id: number) => getInvoice(id));
   ipcMain.handle(
     IPC.invoicesSave,
-    guarded((_event: unknown, invoice: Invoice) => saveInvoice(invoice)),
+    guarded((_event: unknown, invoice: Invoice) => {
+      const saved = saveInvoice(invoice);
+      notifyLocalDataChanged();
+      return saved;
+    }),
   );
   ipcMain.handle(
     IPC.invoicesCancel,
     guarded((_event: unknown, id: number) => {
       cancelInvoice(id);
+      notifyLocalDataChanged();
     }),
   );
   ipcMain.handle(
     IPC.invoicesRemove,
     guarded((_event: unknown, id: number) => {
       deleteInvoice(id);
+      notifyLocalDataChanged();
     }),
   );
   ipcMain.handle(
@@ -218,7 +245,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.backupCloudStatus, () => cloudStatus());
   ipcMain.handle(
     IPC.backupCloudBackup,
-    guarded(() => cloudBackup()),
+    guarded(() => cloudBackup('manual')),
   );
   ipcMain.handle(
     IPC.backupCloudRestore,
@@ -226,10 +253,34 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle(
     IPC.backupTestCloud,
-    guarded(() => testCloudConnection(getSettings().firebase)),
+    guarded(() => testCloudConnection(getSettings().googleDrive)),
   );
   ipcMain.handle(
     IPC.backupEmergency,
     guarded((_event: unknown, confirmation: string) => emergencyBackupAndClear(confirmation)),
   );
+  ipcMain.handle(
+    IPC.backupDriveConnect,
+    guarded(async (_event: unknown, request: DriveConnectRequest) => {
+      const auth = await connectGoogleDriveOAuth(request.clientId, request.clientSecret);
+      const saved = await saveDriveConnection({
+        clientId: request.clientId,
+        clientSecret: request.clientSecret,
+        refreshToken: auth.refreshToken,
+        accountEmail: auth.accountEmail,
+        folderName: request.folderName,
+      });
+      scheduleNextAutoSync();
+      return saved;
+    }),
+  );
+  ipcMain.handle(
+    IPC.backupDriveDisconnect,
+    guarded(() => {
+      disconnectDriveAccount();
+    }),
+  );
+  ipcMain.handle(IPC.backupNotifyOnline, (_event, online: boolean) => {
+    notifyOnlineStatus(Boolean(online));
+  });
 }

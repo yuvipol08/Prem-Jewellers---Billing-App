@@ -1,227 +1,436 @@
 /**
- * Firebase REST contract tests.
+ * Google Drive REST v3 & OAuth 2.0 contract tests.
  *
- * globalThis.fetch is replaced with a scripted stub, so the real sign-in,
- * write, read-back, pagination and chunked-archive code all execute and are
- * checked against the exact requests Firestore expects — no live project needed.
+ * globalThis.fetch is replaced with a scripted stub, so token refresh, PKCE
+ * URL construction, folder lookup/creation, multipart `.db` upload/update,
+ * pagination, download and SHA-256 verification all execute against the exact
+ * requests Google Drive expects — no live Google account needed.
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { afterEach, test } from 'node:test';
 
 const cloud = await import('../../dist-electron/shared-cloud.mjs').catch(() => null);
 const {
-  ARCHIVE_CHUNK_BYTES, checksum, clearCloudSession, documentId, getArchive,
-  getRecord, isCloudConfigured, listRecords, putArchive, putRecord, testCloudConnection,
+  buildGoogleAuthUrl,
+  checksum,
+  checksumBytes,
+  clearCloudSession,
+  createPkcePair,
+  DEFAULT_DRIVE_FOLDER_NAME,
+  deleteFile,
+  downloadLatestDatabaseBackup,
+  ensureBackupFolder,
+  exchangeAuthCode,
+  isCloudConfigured,
+  listBackupFiles,
+  MAX_DRIVE_SNAPSHOTS,
+  pruneOldBackupSnapshots,
+  refreshAccessToken,
+  snapshotDbFileName,
+  testCloudConnection,
+  uploadDatabaseBackup,
 } = cloud ?? (await import('../../dist-electron/electron/main/services/cloud.js'));
 
 const settings = {
-  projectId: 'prem-test', apiKey: 'AIzaTESTKEY', email: 'shop@example.com',
-  password: 'secret', namespace: 'prem-jewellers', enabled: true,
+  enabled: true,
+  autoSync: true,
+  clientId: 'client-123.apps.googleusercontent.com',
+  clientSecret: 'secret-xyz',
+  refreshToken: 'refresh-tok-1',
+  accountEmail: 'shop@example.com',
+  folderName: 'Prem Jewellers Backups',
+  folderId: '',
 };
 
-/** Firestore stores what we PATCH, so the stub behaves like a tiny real Firestore. */
-function createFirestoreStub({ failSignIn = false, expiresIn = '3600' } = {}) {
-  const store = new Map();
+/** Parses a multipart/related request body into `{ metadata, content }`. */
+function parseMultipart(body, contentType) {
+  const match = /boundary=([^\s;]+)/.exec(contentType);
+  assert.ok(match, `missing multipart boundary in ${contentType}`);
+  const boundary = match[1];
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const marker = Buffer.from(`--${boundary}`);
+
+  const parts = [];
+  let pos = buf.indexOf(marker);
+  while (pos !== -1) {
+    const next = buf.indexOf(marker, pos + marker.length);
+    if (next === -1) break;
+    // Strip leading CRLF and trailing CRLF before next boundary.
+    const chunk = buf.subarray(pos + marker.length + 2, next - 2);
+    const headerEnd = chunk.indexOf('\r\n\r\n');
+    const headers = chunk.subarray(0, headerEnd).toString('utf8');
+    const payload = chunk.subarray(headerEnd + 4);
+    parts.push({ headers, payload });
+    pos = next;
+  }
+  assert.equal(parts.length, 2, 'multipart body must contain metadata and content parts');
+  return {
+    metadata: JSON.parse(parts[0].payload.toString('utf8')),
+    content: Buffer.from(parts[1].payload),
+  };
+}
+
+/** In-memory stub mimicking Google OAuth2 + Drive v3 REST APIs. */
+function createDriveStub({
+  failRefresh = false,
+  expiresIn = 3600,
+  corruptDownload = false,
+  missingRefreshOnCode = false,
+} = {}) {
+  const files = new Map();
   const calls = [];
+  let nextId = 1;
   const original = globalThis.fetch;
 
   globalThis.fetch = async (url, init = {}) => {
     const href = String(url);
-    calls.push({ url: href, method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body });
+    const method = (init.method ?? 'GET').toUpperCase();
+    const headers = init.headers ?? {};
+    calls.push({ url: href, method, headers, body: init.body });
 
-    if (href.includes('signInWithPassword')) {
-      if (failSignIn) {
-        return new Response(JSON.stringify({ error: { message: 'INVALID_PASSWORD' } }),
-          { status: 400, headers: { 'Content-Type': 'application/json' } });
+    if (href.startsWith('https://oauth2.googleapis.com/token')) {
+      const form = new URLSearchParams(String(init.body ?? ''));
+      if (form.get('grant_type') === 'authorization_code') {
+        if (missingRefreshOnCode) {
+          return new Response(JSON.stringify({ access_token: 'acc-1', expires_in: expiresIn }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: 'acc-code',
+            refresh_token: 'refresh-new',
+            expires_in: expiresIn,
+          }),
+          { status: 200 },
+        );
       }
-      return new Response(JSON.stringify({ idToken: 'token-abc', expiresIn }), { status: 200 });
+
+      if (failRefresh) {
+        return new Response(
+          JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been revoked.' }),
+          { status: 400 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ access_token: 'acc-live', expires_in: expiresIn }),
+        { status: 200 },
+      );
     }
 
-    const path = href.split('/documents/')[1]?.split('?')[0] ?? '';
-    const decoded = decodeURIComponent(path);
+    if (href.startsWith('https://www.googleapis.com/upload/drive/v3/files')) {
+      const u = new URL(href);
+      const pathParts = u.pathname.split('/').filter(Boolean);
+      const existingId = method === 'PATCH' ? pathParts[pathParts.length - 1] : null;
+      const { metadata, content } = parseMultipart(init.body, headers['Content-Type'] ?? '');
 
-    if (init.method === 'PATCH') {
-      store.set(decoded, JSON.parse(init.body));
-      return new Response(JSON.stringify({ name: `projects/x/documents/${decoded}` }), { status: 200 });
+      const id = existingId || `file-${nextId++}`;
+      const prev = existingId ? files.get(existingId) : null;
+      const record = {
+        id,
+        name: metadata.name ?? prev?.name ?? 'unnamed',
+        mimeType: metadata.mimeType ?? prev?.mimeType ?? 'application/octet-stream',
+        parents: metadata.parents ?? prev?.parents ?? [],
+        trashed: false,
+        modifiedTime: new Date(Date.now() + nextId * 1000).toISOString(),
+        size: String(content.length),
+        sha256Checksum: checksumBytes(content),
+        appProperties: metadata.appProperties ?? prev?.appProperties ?? {},
+        bytes: content,
+      };
+      files.set(id, record);
+      const { bytes: _b, ...metaOut } = record;
+      return new Response(JSON.stringify(metaOut), { status: 200 });
     }
 
-    // Collection listing (no document id in the path).
-    if (!decoded.includes('/')) {
-      const documents = [...store.entries()]
-        .filter(([key]) => key.startsWith(`${decoded}/`))
-        .map(([key, value]) => ({ name: `projects/x/documents/${key}`, ...value }));
-      const pageSize = 300;
-      const token = new URL(href).searchParams.get('pageToken');
+    if (href.startsWith('https://www.googleapis.com/drive/v3/files')) {
+      const u = new URL(href);
+      const pathParts = u.pathname.split('/').filter(Boolean);
+      const fileId = pathParts.length > 3 ? decodeURIComponent(pathParts[3]) : null;
+
+      if (fileId && method === 'DELETE') {
+        if (!files.has(fileId)) {
+          return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+        }
+        files.delete(fileId);
+        return new Response(null, { status: 204 });
+      }
+
+      if (fileId && u.searchParams.get('alt') === 'media') {
+        const rec = files.get(fileId);
+        if (!rec) return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+        const out = corruptDownload ? Buffer.concat([Buffer.from('X'), rec.bytes.subarray(1)]) : rec.bytes;
+        return new Response(out, { status: 200 });
+      }
+
+      if (fileId) {
+        const rec = files.get(fileId);
+        if (!rec) return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+        const { bytes: _b, ...metaOut } = rec;
+        return new Response(JSON.stringify(metaOut), { status: 200 });
+      }
+
+      if (method === 'POST') {
+        const meta = JSON.parse(String(init.body));
+        const id = `folder-${nextId++}`;
+        const rec = {
+          id,
+          name: meta.name,
+          mimeType: meta.mimeType,
+          parents: meta.parents ?? [],
+          trashed: false,
+          modifiedTime: new Date().toISOString(),
+          bytes: Buffer.alloc(0),
+        };
+        files.set(id, rec);
+        return new Response(JSON.stringify({ id: rec.id, name: rec.name }), { status: 200 });
+      }
+
+      // List / search
+      const q = u.searchParams.get('q') ?? '';
+      let matched = [...files.values()].filter((f) => !f.trashed);
+
+      const parentMatch = /'([^']+)' in parents/.exec(q);
+      if (parentMatch) matched = matched.filter((f) => f.parents.includes(parentMatch[1]));
+
+      const mimeMatch = /mimeType = '([^']+)'/.exec(q);
+      if (mimeMatch) matched = matched.filter((f) => f.mimeType === mimeMatch[1]);
+
+      const nameEq = /name = '([^']+)'/.exec(q);
+      if (nameEq) matched = matched.filter((f) => f.name === nameEq[1].replace(/\\'/g, "'"));
+
+      if (q.includes("name contains '.db'")) {
+        matched = matched.filter((f) => f.name.includes('.db'));
+      }
+
+      matched.sort((a, b) => b.modifiedTime.localeCompare(a.modifiedTime));
+
+      const pageSize = Number(u.searchParams.get('pageSize') ?? '100');
+      const token = u.searchParams.get('pageToken');
       const start = token ? Number(token) : 0;
-      const slice = documents.slice(start, start + pageSize);
-      const next = start + pageSize < documents.length ? String(start + pageSize) : undefined;
-      return new Response(JSON.stringify({ documents: slice, nextPageToken: next }), { status: 200 });
+      const slice = matched.slice(start, start + pageSize).map(({ bytes: _b, ...m }) => m);
+      const nextPageToken = start + pageSize < matched.length ? String(start + pageSize) : undefined;
+      return new Response(JSON.stringify({ files: slice, nextPageToken }), { status: 200 });
     }
 
-    const found = store.get(decoded);
-    if (!found) {
-      return new Response(JSON.stringify({ error: { message: 'NOT_FOUND' } }), { status: 404 });
-    }
-    return new Response(JSON.stringify({ name: `projects/x/documents/${decoded}`, ...found }), { status: 200 });
+    throw new Error(`Unexpected fetch URL: ${href}`);
   };
 
-  return { store, calls, restore: () => { globalThis.fetch = original; } };
+  return {
+    files,
+    calls,
+    restore: () => {
+      globalThis.fetch = original;
+    },
+  };
 }
 
 let active = null;
-afterEach(() => { active?.restore(); active = null; clearCloudSession(); });
+afterEach(() => {
+  active?.restore();
+  active = null;
+  clearCloudSession();
+});
 
 // ------------------------------------------------------------------ helpers
 
-test('configuration is only complete when every credential is present', () => {
+test('configuration is complete only when Drive is enabled and OAuth credentials exist', () => {
   assert.equal(isCloudConfigured(settings), true);
   assert.equal(isCloudConfigured({ ...settings, enabled: false }), false);
-  assert.equal(isCloudConfigured({ ...settings, projectId: '' }), false);
-  assert.equal(isCloudConfigured({ ...settings, apiKey: '  ' }), false);
-  assert.equal(isCloudConfigured({ ...settings, password: '' }), false);
+  assert.equal(isCloudConfigured({ ...settings, clientId: '  ' }), false);
+  assert.equal(isCloudConfigured({ ...settings, clientSecret: '' }), false);
+  assert.equal(isCloudConfigured({ ...settings, refreshToken: '' }), false);
 });
 
-test('document ids strip the characters Firestore forbids', () => {
-  assert.equal(documentId('PJ/25-26/0001'), 'PJ_25-26_0001');
-  assert.equal(documentId('a.b#c$d[e]f'), 'a_b_c_d_e_f');
-  assert.equal(documentId(''), 'unnamed');
-  assert.ok(documentId('x'.repeat(500)).length <= 120, 'ids stay within the length limit');
-});
-
-test('checksums are stable and detect any change', () => {
+test('checksums are stable for objects and raw bytes', () => {
   assert.equal(checksum({ a: 1 }), checksum({ a: 1 }));
   assert.notEqual(checksum({ a: 1 }), checksum({ a: 2 }));
+  assert.equal(
+    checksumBytes(Buffer.from('SQLite format 3\0')),
+    crypto.createHash('sha256').update(Buffer.from('SQLite format 3\0')).digest('hex'),
+  );
 });
 
-// ------------------------------------------------------------------- auth
+// ------------------------------------------------------------------ OAuth 2.0
 
-test('sign-in posts the credentials Firebase expects and reuses the token', async () => {
-  active = createFirestoreStub();
-  await putRecord(settings, 'invoices', 'PJ/25-26/0001', { total: 100 });
-  await putRecord(settings, 'invoices', 'PJ/25-26/0002', { total: 200 });
+test('PKCE and Google auth URL include S256 challenge and drive.file scope', () => {
+  const pkce = createPkcePair();
+  assert.ok(pkce.verifier.length >= 43);
+  assert.ok(pkce.challenge.length >= 43);
 
-  const signIns = active.calls.filter((c) => c.url.includes('signInWithPassword'));
-  assert.equal(signIns.length, 1, 'the token is cached, not re-fetched per write');
-  assert.ok(signIns[0].url.includes(`key=${settings.apiKey}`));
-  const body = JSON.parse(signIns[0].body);
-  assert.equal(body.email, settings.email);
-  assert.equal(body.returnSecureToken, true);
-
-  const writes = active.calls.filter((c) => c.method === 'PATCH');
-  assert.equal(writes[0].headers.Authorization, 'Bearer token-abc');
+  const url = new URL(
+    buildGoogleAuthUrl({
+      clientId: settings.clientId,
+      redirectUri: 'http://127.0.0.1:51234/callback',
+      state: 'nonce-123',
+      codeChallenge: pkce.challenge,
+    }),
+  );
+  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.get('access_type'), 'offline');
+  assert.equal(url.searchParams.get('prompt'), 'consent');
+  assert.ok(url.searchParams.get('scope').includes('drive.file'));
+  assert.equal(url.searchParams.get('state'), 'nonce-123');
 });
 
-test('a token near expiry is refreshed rather than reused', async () => {
-  active = createFirestoreStub({ expiresIn: '30' }); // shorter than the 60s safety margin
-  await putRecord(settings, 'invoices', 'a', { v: 1 });
-  await putRecord(settings, 'invoices', 'b', { v: 2 });
-  assert.equal(active.calls.filter((c) => c.url.includes('signInWithPassword')).length, 2);
+test('exchangeAuthCode returns refresh token and rejects when missing', async () => {
+  active = createDriveStub();
+  const ok = await exchangeAuthCode({
+    clientId: settings.clientId,
+    clientSecret: settings.clientSecret,
+    code: 'auth-code',
+    codeVerifier: 'verifier',
+    redirectUri: 'http://127.0.0.1:1234/callback',
+  });
+  assert.equal(ok.refreshToken, 'refresh-new');
+
+  active.restore();
+  active = createDriveStub({ missingRefreshOnCode: true });
+  await assert.rejects(
+    () =>
+      exchangeAuthCode({
+        clientId: settings.clientId,
+        clientSecret: settings.clientSecret,
+        code: 'auth-code',
+        codeVerifier: 'verifier',
+        redirectUri: 'http://127.0.0.1:1234/callback',
+      }),
+    /did not return a refresh token/i,
+  );
 });
 
-test('a wrong password surfaces the Firebase reason, not a generic failure', async () => {
-  active = createFirestoreStub({ failSignIn: true });
-  await assert.rejects(() => putRecord(settings, 'invoices', 'a', { v: 1 }),
-    /INVALID_PASSWORD/);
+test('access token is cached and refreshed early when near expiry', async () => {
+  active = createDriveStub({ expiresIn: 3600 });
+  await refreshAccessToken(settings);
+  await refreshAccessToken(settings);
+  assert.equal(
+    active.calls.filter((c) => c.url.includes('oauth2.googleapis.com/token')).length,
+    1,
+    'access token should be cached',
+  );
+
+  clearCloudSession();
+  active.restore();
+  active = createDriveStub({ expiresIn: 30 }); // inside 60s safety window
+  await refreshAccessToken(settings);
+  await refreshAccessToken(settings);
+  assert.equal(
+    active.calls.filter((c) => c.url.includes('oauth2.googleapis.com/token')).length,
+    2,
+    'token inside 60s safety window should refresh',
+  );
 });
 
-// ------------------------------------------------------------ read / write
-
-test('a record round-trips with its checksum intact', async () => {
-  active = createFirestoreStub();
-  const payload = { invoiceNo: 'PJ/25-26/0001', grandTotal: 61800 };
-  await putRecord(settings, 'invoices', payload.invoiceNo, payload);
-
-  const read = await getRecord(settings, 'invoices', payload.invoiceNo);
-  assert.deepEqual(read.payload, payload);
-  assert.equal(read.checksum, checksum(payload));
+test('revoked Google token surfaces an actionable reconnect message', async () => {
+  active = createDriveStub({ failRefresh: true });
+  await assert.rejects(() => refreshAccessToken(settings), /Reconnect Google Drive/i);
 });
 
-test('a missing document reads as null, not an exception', async () => {
-  active = createFirestoreStub();
-  assert.equal(await getRecord(settings, 'invoices', 'nope'), null);
+// ------------------------------------------------------------------ Drive files
+
+test('ensureBackupFolder creates the folder once and reuses it afterwards', async () => {
+  active = createDriveStub();
+  const id1 = await ensureBackupFolder(settings);
+  const id2 = await ensureBackupFolder({ ...settings, folderId: id1 });
+  const id3 = await ensureBackupFolder(settings);
+  assert.equal(id1, id2);
+  assert.equal(id1, id3);
+  const created = [...active.files.values()].filter((f) => f.name === DEFAULT_DRIVE_FOLDER_NAME);
+  assert.equal(created.length, 1);
 });
 
-test('records are namespaced so several shops can share one project', async () => {
-  active = createFirestoreStub();
-  await putRecord({ ...settings, namespace: 'shop-a' }, 'invoices', 'x', { v: 1 });
-  assert.ok([...active.store.keys()][0].startsWith('shop-a__invoices/'));
-});
+test('uploading snapshots retains only the last 5 and deletes older ones', async () => {
+  active = createDriveStub();
+  const folderId = await ensureBackupFolder(settings);
+  const uploadedIds = [];
+  let lastBytes = null;
 
-test('listing follows page tokens to the end', async () => {
-  active = createFirestoreStub();
-  for (let i = 0; i < 705; i += 1) {
-    await putRecord(settings, 'invoices', `INV-${i}`, { i });
+  for (let i = 1; i <= 7; i += 1) {
+    const bytes = Buffer.from(`SQLite format 3\0snapshot-${i}`);
+    lastBytes = bytes;
+    const res = await uploadDatabaseBackup(
+      { ...settings, folderId },
+      bytes,
+      { fileName: snapshotDbFileName('prem-jewellers-snapshot', new Date(Date.UTC(2026, 11, 9, i, 0, 0))) },
+    );
+    uploadedIds.push(res.file.id);
   }
-  const all = await listRecords(settings, 'invoices');
-  assert.equal(all.length, 705, 'every page was followed');
+
+  const remaining = await listBackupFiles({ ...settings, folderId }, folderId);
+  assert.equal(remaining.length, MAX_DRIVE_SNAPSHOTS);
+  assert.deepEqual(
+    remaining.map((f) => f.id),
+    uploadedIds.slice(2).reverse(),
+    'newest 5 snapshots are retained and oldest 2 deleted',
+  );
+
+  const downloaded = await downloadLatestDatabaseBackup({ ...settings, folderId });
+  assert.ok(downloaded);
+  assert.deepEqual(downloaded.bytes, lastBytes);
+  assert.equal(downloaded.checksum, checksumBytes(lastBytes));
 });
 
-test('an empty collection lists as an empty array', async () => {
-  active = createFirestoreStub();
-  assert.deepEqual(await listRecords(settings, 'invoices'), []);
+test('deleteFile treats missing Drive files (404) as already deleted', async () => {
+  active = createDriveStub();
+  await deleteFile(settings, 'non-existent-id');
 });
 
-// --------------------------------------------------------- chunked archives
-
-test('an archive larger than a Firestore document is split and reassembled', async () => {
-  active = createFirestoreStub();
-  // Well past the 1 MiB document cap that a single-document archive hit.
-  const big = { invoices: Array.from({ length: 4000 }, (_, i) => ({
-    invoiceNo: `PJ/25-26/${i}`, customerName: 'Ramesh Dattatray Patil',
-    customerAddress: 'Plot 42, Ring Road, Jalgaon 425001', grandTotal: 165244,
-    items: [{ hsnCode: '7113', particulars: 'Gold Necklace 22K (Antique)', grossWeight: 25.5,
-      netWeight: 24.125, rate: 6200, makingChargeMode: 'per_gram', makingChargeValue: 450,
-      gstRate: 3 }],
-  })) };
-  const raw = JSON.stringify(big);
-  assert.ok(raw.length > 1_048_576, `fixture must exceed the cap, was ${raw.length}`);
-
-  const manifest = await putArchive(settings, 'emergency-test', big);
-  assert.ok(manifest.parts > 1, 'the archive was split');
-  assert.equal(manifest.checksum, checksum(big));
-
-  for (const [key, doc] of active.store) {
-    const size = doc.fields.payload.stringValue.length;
-    assert.ok(size < 1_048_576, `${key} is ${size} bytes, over the Firestore limit`);
+test('pruneOldBackupSnapshots keeps the configured count when manually invoked', async () => {
+  active = createDriveStub();
+  const folderId = await ensureBackupFolder(settings);
+  for (let i = 0; i < 4; i += 1) {
+    await uploadDatabaseBackup(
+      { ...settings, folderId },
+      Buffer.from(`SQLite format 3\0manual-${i}`),
+      { fileName: `snap-${i}.db`, retainSnapshots: 0 },
+    );
   }
-
-  const restored = await getArchive(settings, 'emergency-test');
-  assert.deepEqual(restored, big);
-  assert.equal(checksum(restored), checksum(big));
+  const deleted = await pruneOldBackupSnapshots(settings, folderId, 2);
+  assert.equal(deleted.length, 2);
+  assert.equal((await listBackupFiles(settings, folderId)).length, 2);
 });
 
-test('a small archive still round-trips', async () => {
-  active = createFirestoreStub();
-  const small = { invoices: [], customers: [] };
-  await putArchive(settings, 'tiny', small);
-  assert.deepEqual(await getArchive(settings, 'tiny'), small);
+test('downloadLatestDatabaseBackup refuses corrupted bytes', async () => {
+  active = createDriveStub();
+  const res = await uploadDatabaseBackup(settings, Buffer.from('SQLite format 3\0intact'));
+  active.restore();
+
+  // Swap in a stub holding the same file but returning corrupted media bytes.
+  const savedFiles = new Map(active.files);
+  active = createDriveStub({ corruptDownload: true });
+  for (const [k, v] of savedFiles) active.files.set(k, v);
+
+  await assert.rejects(
+    () => downloadLatestDatabaseBackup({ ...settings, folderId: res.folderId }),
+    /checksum verification/i,
+  );
 });
 
-test('an archive with a missing chunk refuses to restore rather than returning half the books', async () => {
-  active = createFirestoreStub();
-  const payload = { invoices: Array.from({ length: 3000 }, (_, i) => ({ i, pad: 'x'.repeat(200) })) };
-  await putArchive(settings, 'broken', payload);
-
-  const chunkKey = [...active.store.keys()].find((k) => k.endsWith('__part1'));
-  assert.ok(chunkKey, 'fixture should have produced multiple chunks');
-  active.store.delete(chunkKey);
-
-  assert.equal(await getArchive(settings, 'broken'), null);
+test('listBackupFiles follows pageToken across pages', async () => {
+  active = createDriveStub();
+  const folderId = await ensureBackupFolder(settings);
+  for (let i = 0; i < 120; i += 1) {
+    await uploadDatabaseBackup(
+      { ...settings, folderId },
+      Buffer.from(`SQLite format 3\0${i}`),
+      { fileName: `backup-${i}.db`, overwriteExisting: false, retainSnapshots: 0 },
+    );
+  }
+  const listed = await listBackupFiles(settings, folderId);
+  assert.equal(listed.length, 120);
 });
 
-test('a manifest that was never written means no archive', async () => {
-  active = createFirestoreStub();
-  assert.equal(await getArchive(settings, 'never-uploaded'), null);
-});
-
-test('the connection test writes, reads back and compares', async () => {
-  active = createFirestoreStub();
+test('testCloudConnection writes probe, downloads it back, and verifies checksum', async () => {
+  active = createDriveStub();
   await testCloudConnection(settings);
-  const probe = [...active.store.keys()].find((k) => k.includes('health'));
-  assert.ok(probe, 'a probe document was written');
+  const probe = [...active.files.values()].find((f) => f.name.includes('health'));
+  assert.ok(probe, 'health probe file was created on Drive');
 });
 
-test('the connection test refuses to run before it is configured', async () => {
-  await assert.rejects(() => testCloudConnection({ ...settings, apiKey: '' }),
-    /project id, API key, email and password/i);
+test('testCloudConnection refuses to run before Google Drive is configured', async () => {
+  await assert.rejects(
+    () => testCloudConnection({ ...settings, refreshToken: '' }),
+    /Connect your Google Drive account/i,
+  );
 });

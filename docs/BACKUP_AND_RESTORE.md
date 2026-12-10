@@ -26,11 +26,11 @@ folded back into the main file when the app closes cleanly. Copy all three, or b
 | Kind | What it does | When |
 | --- | --- | --- |
 | **Offline backup file** | Writes one JSON file with every bill, customer and setting, plus a checksum | Daily |
-| **Cloud backup** | Uploads everything to the shop's own Firebase account | Weekly, or after a big day |
-| **Emergency Backup & Clear** | Uploads, verifies, then erases the device | Only in an emergency |
+| **Cloud backup** | Uploads the unencrypted `prem-jewellers.db` file to the shop's Google Drive | Automatic when online, or on demand |
+| **Emergency Backup & Clear** | Uploads the `.db` file, verifies it, then erases the device | Only in an emergency |
 
-Credentials are **never** included in any backup — the Firebase password and WhatsApp token are
-stripped out before anything is written or uploaded.
+Credentials are **never** included in any backup — the Google Drive OAuth secrets and WhatsApp
+token are stripped out before anything is written or uploaded.
 
 ## Daily: offline backup
 
@@ -53,29 +53,26 @@ The file's checksum is verified first; a damaged or edited file is refused rathe
 half-imported. Restoring is safe to repeat — bills are matched by invoice number and customers by
 mobile number, so importing the same backup twice does not double the books.
 
-## Setting up cloud backup
+## Setting up cloud backup (Google Drive)
 
-One-time setup, needs a Google account.
+One-time setup, needs a Google account and a Google Cloud OAuth Desktop client.
 
-1. Create a project at [console.firebase.google.com](https://console.firebase.google.com)
-2. **Build → Firestore Database → Create database**
-3. **Build → Authentication → Sign-in method → Email/Password → Enable**
-4. **Authentication → Users → Add user** — create one account for the shop
-5. **Project Settings → General** — copy the **Project ID** and **Web API Key**
-6. In the app: **Backup & Settings → Cloud Backup**, enter all of it, set **Cloud Backup: On**,
-   click **Save Settings**
+1. In [Google Cloud Console](https://console.cloud.google.com), enable the **Google Drive API**.
+2. Configure the OAuth consent screen (External or Internal) and add the `.../auth/drive.file` scope.
+3. Create an **OAuth 2.0 Client ID** of type **Desktop app** and copy the **Client ID** and **Client Secret**.
+4. In the app: **Backup & Settings → Cloud Backup**, enter the **Google OAuth Client ID**, **Client Secret**, and **Google Drive Folder Name** (default `Prem Jewellers Backups`).
+5. Click **Connect Google Drive…**, sign in with the shop's Google account in the browser, and allow access.
+6. Choose whether **Automatic Background Upload** is **Every 2 hours (when online)** or **Manual only**, then click **Save Settings**.
 7. Click **Test Connection**
 
-**Test Connection** writes a probe document, reads it back, and compares checksums. It must
-report success before you rely on any of this.
+**Test Connection** uploads a small probe file to the Google Drive folder, reads it back, and compares SHA-256 checksums. It must report success before you rely on any of this.
 
 ### Using it
 
-- **Back Up Now** — uploads every bill and customer, plus a manifest.
-- **Restore From Cloud** — brings everything back onto this or any other machine.
-
-The **Namespace** field lets several shops share one Firebase project, and is also how you keep a
-test run separate from real data.
+- **Automatic Background Upload** — when enabled, new or edited bills automatically upload a new `.db` snapshot every **2 hours** whenever internet is available.
+- **Back Up Now** — uploads a fresh, credential-free `.db` snapshot immediately.
+- **Retention** — Google Drive automatically keeps only the **last 5** `.db` snapshots in your backup folder and deletes older ones.
+- **Restore From Cloud** — downloads the newest `.db` snapshot from Google Drive, verifies its integrity, and restores it onto this machine (preserving local Google Drive and WhatsApp credentials).
 
 ## Emergency Backup & Clear Device
 
@@ -84,10 +81,11 @@ may be seen by someone who should not see the records.
 
 ### What it does, in order
 
-1. Uploads every bill and customer to the cloud account, plus one complete archive (split into
-   chunks so size is never a limit).
-2. Reads the archive back, reassembles it, and compares SHA-256 checksums.
-3. **Only if that verification passes**, erases everything from the computer.
+1. Exports a standalone, credential-free copy of `prem-jewellers.db` and uploads it to Google Drive
+   as a timestamped `prem-jewellers-emergency-<timestamp>.db` snapshot.
+2. Downloads the uploaded emergency `.db` file back, verifies its SHA-256 checksum, and runs SQLite
+   `PRAGMA integrity_check` + row-count verification.
+3. **Only if that verification passes**, prunes snapshots beyond the latest 5 and erases everything from the computer.
 
 If the upload fails, or the verification fails, **nothing is deleted** and you are told why.
 
@@ -107,13 +105,13 @@ Do this once, on test data, before the shop relies on it.
 
 1. Save an offline backup file.
 2. Copy `prem-jewellers.db` to the Desktop as a second safety net.
-3. Set **Namespace** to `test-run` so nothing mixes with real data.
+3. Set **Google Drive Folder Name** to `Prem Jewellers Test Backups` so nothing mixes with real data.
 4. **Test Connection** — must pass.
-5. **Back Up Now** — then check the Firebase console shows `test-run__invoices` with your bills.
+5. **Back Up Now** — then confirm `prem-jewellers-snapshot-*.db` appears in that Google Drive folder.
 6. **Emergency Backup & Clear Device** → type `BACKUP AND CLEAR` → confirm.
 7. Confirm the app is empty but Settings survived.
 8. **Restore From Cloud** — everything comes back.
-9. Set the namespace back.
+9. Set the folder name back to `Prem Jewellers Backups`.
 
 ### There is no undo
 
@@ -125,8 +123,8 @@ and a full restore drill have both succeeded.
 **The computer died, you have a backup file:** install the software on the new machine, complete
 the shop settings, then **Restore From File**.
 
-**The computer died, you have cloud backup:** install, enter the same Firebase details, then
-**Restore From Cloud**.
+**The computer died, you have cloud backup:** install, connect the same Google Drive account and
+folder in Settings, then **Restore From Cloud**.
 
 **You have neither:** the records are gone. This is why the daily routine matters.
 

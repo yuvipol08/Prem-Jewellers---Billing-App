@@ -20,7 +20,7 @@ const SECTIONS: { id: Section; label: string }[] = [
 ];
 
 export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
-  const { settings, save } = useSettings();
+  const { settings, save, reload } = useSettings();
   const toast = useToast();
 
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -29,6 +29,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
   const [busy, setBusy] = useState(false);
   const [confirmEmergency, setConfirmEmergency] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [confirmCloudRestore, setConfirmCloudRestore] = useState(false);
   const [dataPath, setDataPath] = useState('');
 
   useEffect(() => setDraft(settings), [settings]);
@@ -40,12 +41,16 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
   useEffect(() => {
     void refreshCloud();
     void api().app.getDataPath().then(setDataPath);
+    return api().backup.onStatusChanged(setCloud);
   }, [refreshCloud]);
 
   const patchShop = (changes: Partial<AppSettings['shop']>) =>
     setDraft((current) => ({ ...current, shop: { ...current.shop, ...changes } }));
-  const patchFirebase = (changes: Partial<AppSettings['firebase']>) =>
-    setDraft((current) => ({ ...current, firebase: { ...current.firebase, ...changes } }));
+  const patchGoogleDrive = (changes: Partial<AppSettings['googleDrive']>) =>
+    setDraft((current) => ({
+      ...current,
+      googleDrive: { ...current.googleDrive, ...changes },
+    }));
   const patchWhatsApp = (changes: Partial<AppSettings['whatsapp']>) =>
     setDraft((current) => ({ ...current, whatsapp: { ...current.whatsapp, ...changes } }));
 
@@ -373,19 +378,21 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
             {section === 'cloud' ? (
               <div>
                 <p className="hint" style={{ marginTop: 0 }}>
-                  Cloud backup uses your own Firebase project. Billing never waits for the
-                  internet — uploads happen only when you ask for them.
+                  Cloud backup saves your unencrypted SQLite database file (
+                  <span className="mono">prem-jewellers.db</span>) to your own Google Drive, keeping
+                  the last 5 snapshots and automatically deleting older ones. When Automatic Upload is
+                  on, changes sync automatically every 2 hours while online.
                 </p>
 
                 <div className="field-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
                   <div className="field">
-                    <label htmlFor="fb-enabled">Cloud Backup</label>
+                    <label htmlFor="gd-enabled">Cloud Backup</label>
                     <select
-                      id="fb-enabled"
+                      id="gd-enabled"
                       className="select"
-                      value={draft.firebase.enabled ? 'on' : 'off'}
+                      value={draft.googleDrive.enabled ? 'on' : 'off'}
                       onChange={(event) =>
-                        patchFirebase({ enabled: event.target.value === 'on' })
+                        patchGoogleDrive({ enabled: event.target.value === 'on' })
                       }
                     >
                       <option value="off">Off</option>
@@ -393,56 +400,113 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
                     </select>
                   </div>
                   <div className="field">
-                    <label htmlFor="fb-project">Firebase Project ID</label>
+                    <label htmlFor="gd-autosync">Automatic Background Upload</label>
+                    <select
+                      id="gd-autosync"
+                      className="select"
+                      value={draft.googleDrive.autoSync ? 'on' : 'off'}
+                      onChange={(event) =>
+                        patchGoogleDrive({ autoSync: event.target.value === 'on' })
+                      }
+                    >
+                      <option value="on">Every 2 hours (when online)</option>
+                      <option value="off">Manual only</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="gd-client-id">Google OAuth Client ID</label>
                     <input
-                      id="fb-project"
+                      id="gd-client-id"
                       className="input mono"
-                      value={draft.firebase.projectId}
-                      onChange={(event) => patchFirebase({ projectId: event.target.value })}
+                      placeholder="xxxx.apps.googleusercontent.com"
+                      value={draft.googleDrive.clientId}
+                      onChange={(event) => patchGoogleDrive({ clientId: event.target.value })}
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="fb-key">Web API Key</label>
+                    <label htmlFor="gd-client-secret">Google OAuth Client Secret</label>
                     <input
-                      id="fb-key"
+                      id="gd-client-secret"
                       className="input mono"
-                      value={draft.firebase.apiKey}
-                      onChange={(event) => patchFirebase({ apiKey: event.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="fb-namespace">Namespace</label>
-                    <input
-                      id="fb-namespace"
-                      className="input mono"
-                      value={draft.firebase.namespace}
-                      onChange={(event) => patchFirebase({ namespace: event.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="fb-email">Backup Account Email</label>
-                    <input
-                      id="fb-email"
-                      className="input"
-                      autoComplete="off"
-                      value={draft.firebase.email}
-                      onChange={(event) => patchFirebase({ email: event.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="fb-password">Password</label>
-                    <input
-                      id="fb-password"
-                      className="input"
                       type="password"
                       autoComplete="off"
-                      value={draft.firebase.password}
-                      onChange={(event) => patchFirebase({ password: event.target.value })}
+                      value={draft.googleDrive.clientSecret}
+                      onChange={(event) => patchGoogleDrive({ clientSecret: event.target.value })}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="gd-folder">Google Drive Folder Name</label>
+                    <input
+                      id="gd-folder"
+                      className="input"
+                      value={draft.googleDrive.folderName}
+                      onChange={(event) =>
+                        patchGoogleDrive({ folderName: event.target.value, folderId: '' })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Google Account</label>
+                    <input
+                      className="input"
+                      readOnly
+                      value={
+                        draft.googleDrive.refreshToken
+                          ? draft.googleDrive.accountEmail || 'Connected'
+                          : 'Not connected'
+                      }
                     />
                   </div>
                 </div>
 
-                <div className="btn-row" style={{ marginTop: 14 }}>
+                <div className="btn-row" style={{ marginTop: 14, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await save(draft);
+                        const result = await api().backup.connectDrive({
+                          clientId: draft.googleDrive.clientId,
+                          clientSecret: draft.googleDrive.clientSecret,
+                          folderName: draft.googleDrive.folderName,
+                        });
+                        if (result.ok && result.data) {
+                          toast.success(
+                            `Connected Google Drive${result.data.accountEmail ? ` (${result.data.accountEmail})` : ''}.`,
+                          );
+                          await reload();
+                          await refreshCloud();
+                        } else {
+                          toast.error(result.message ?? 'Google Drive connection failed.');
+                        }
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    {draft.googleDrive.refreshToken
+                      ? 'Reconnect Google Drive…'
+                      : 'Connect Google Drive…'}
+                  </button>
+                  {draft.googleDrive.refreshToken ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={async () => {
+                        const result = await run('Disconnect', () => api().backup.disconnectDrive());
+                        if (result) {
+                          await reload();
+                          await refreshCloud();
+                        }
+                      }}
+                    >
+                      Disconnect
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="btn"
@@ -453,7 +517,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
                   </button>
                   <button
                     type="button"
-                    className="btn btn-primary"
+                    className="btn"
                     disabled={busy}
                     onClick={() =>
                       void run('Cloud backup', () => api().backup.cloudBackup()).then(refreshCloud)
@@ -465,12 +529,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
                     type="button"
                     className="btn"
                     disabled={busy}
-                    onClick={() =>
-                      void run('Cloud restore', () => api().backup.cloudRestore()).then((ok) => {
-                        if (ok) onDataChanged();
-                        return refreshCloud();
-                      })
-                    }
+                    onClick={() => setConfirmCloudRestore(true)}
                   >
                     Restore From Cloud
                   </button>
@@ -479,9 +538,12 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
                 {cloud ? (
                   <p className="hint" style={{ marginTop: 12 }}>
                     Last cloud backup: <strong>{formatDateTime(cloud.lastBackupAt)}</strong>
-                    {cloud.pendingChanges > 0
-                      ? ` · ${cloud.pendingChanges} invoice(s) changed since then`
-                      : ' · up to date'}
+                    {cloud.syncing
+                      ? ' · uploading database…'
+                      : cloud.pendingChanges > 0
+                        ? ` · ${cloud.pendingChanges} invoice(s) changed since then`
+                        : ' · up to date'}
+                    {cloud.lastError ? ` · Last error: ${cloud.lastError}` : ''}
                   </p>
                 ) : null}
               </div>
@@ -571,9 +633,10 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
                       Emergency Backup &amp; Clear Device
                     </h3>
                     <p style={{ margin: '0 0 10px', lineHeight: 1.65 }}>
-                      Uploads every invoice and customer to your cloud account, reads the upload
-                      back to prove it arrived intact, and only then erases all business records
-                      from this computer. Your shop settings stay, so the app keeps working.
+                      Uploads your complete database file (<span className="mono">prem-jewellers.db</span>) to
+                      your Google Drive, reads the upload back to prove it arrived intact, and only
+                      then erases all business records from this computer. Your shop settings and
+                      Google Drive connection stay, so the app keeps working.
                     </p>
                     <p style={{ margin: '0 0 14px', lineHeight: 1.65 }}>
                       <strong>If the upload or the verification fails, nothing is deleted.</strong>{' '}
@@ -636,6 +699,29 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
         />
       ) : null}
 
+      {confirmCloudRestore ? (
+        <ConfirmDialog
+          title="Restore Database From Google Drive"
+          confirmLabel="Download & Restore"
+          message={
+            'This will download the latest database file from your Google Drive and replace the ' +
+            'records currently stored on this device.\n\n' +
+            'Your Google Drive connection and WhatsApp settings on this computer will be preserved.'
+          }
+          onCancel={() => setConfirmCloudRestore(false)}
+          onConfirm={() => {
+            setConfirmCloudRestore(false);
+            void run('Cloud restore', () => api().backup.cloudRestore()).then(async (ok) => {
+              if (ok) {
+                await reload();
+                onDataChanged();
+              }
+              await refreshCloud();
+            });
+          }}
+        />
+      ) : null}
+
       {confirmEmergency ? (
         <ConfirmDialog
           title="Emergency Backup & Clear Device"
@@ -644,7 +730,7 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
           confirmLabel="Upload, Verify & Clear"
           requirePhrase={EMERGENCY_CONFIRMATION_PHRASE}
           message={
-            'This will upload every invoice and customer to your cloud account, verify the upload, ' +
+            'This will upload your database file to Google Drive, download and verify it, ' +
             'and then permanently erase all business records from this computer.\n\n' +
             'Nothing is deleted unless the upload is verified first.'
           }

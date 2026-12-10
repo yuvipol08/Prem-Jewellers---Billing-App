@@ -44,6 +44,54 @@ export function closeDb(): void {
 }
 
 /**
+ * Produces a consistent standalone copy of the live WAL database at `destPath`.
+ * Uses SQLite's online backup API so billing writes never need to pause.
+ */
+export async function backupDatabaseToFile(destPath: string): Promise<void> {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  await getDb().backup(destPath);
+}
+
+function removeWalSidecars(dbPath: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+  }
+}
+
+/**
+ * Replaces the live SQLite database with a validated `.db` file on disk,
+ * rolling back to the previous file if reopening or migrating fails.
+ */
+export function swapDatabaseFile(validSourcePath: string): void {
+  const dbPath = getDatabasePath();
+  const backupPath = `${dbPath}.pre-restore`;
+  const incomingPath = `${dbPath}.incoming`;
+
+  closeDb();
+
+  if (fs.existsSync(dbPath)) {
+    fs.copyFileSync(dbPath, backupPath);
+  }
+
+  try {
+    removeWalSidecars(dbPath);
+    fs.copyFileSync(validSourcePath, incomingPath);
+    fs.renameSync(incomingPath, dbPath);
+    getDb();
+    if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+  } catch (error) {
+    if (fs.existsSync(incomingPath)) fs.unlinkSync(incomingPath);
+    removeWalSidecars(dbPath);
+    if (fs.existsSync(backupPath)) {
+      fs.renameSync(backupPath, dbPath);
+      getDb();
+    }
+    throw error;
+  }
+}
+
+/**
  * Forward-only migrations keyed off user_version. Each step runs exactly once
  * and the whole batch is transactional, so an interrupted upgrade never leaves
  * a half-migrated database behind.
@@ -131,6 +179,24 @@ function runMigrations(database: Database.Database): void {
           value      TEXT NOT NULL,
           updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+      `);
+    },
+    (d) => {
+      d.exec(`
+        CREATE TABLE IF NOT EXISTS cloud_backups (
+          id             INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind           TEXT NOT NULL,
+          drive_file_id  TEXT NOT NULL DEFAULT '',
+          file_name      TEXT NOT NULL DEFAULT '',
+          checksum       TEXT NOT NULL DEFAULT '',
+          size_bytes     INTEGER NOT NULL DEFAULT 0,
+          invoice_count  INTEGER NOT NULL DEFAULT 0,
+          customer_count INTEGER NOT NULL DEFAULT 0,
+          verified       INTEGER NOT NULL DEFAULT 0,
+          created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cloud_backups_created ON cloud_backups(created_at);
       `);
     },
   ];

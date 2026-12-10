@@ -154,13 +154,20 @@ H.run('security', async () => {
 
   check('credentials are never written into a snapshot', () => {
     const settings = settingsDb.getSettings();
-    settingsDb.saveSettings({ ...settings,
-      firebase: { ...settings.firebase, password: 'SUPERSECRET-PW' },
-      whatsapp: { ...settings.whatsapp, accessToken: 'SUPERSECRET-TOKEN' } });
+    settingsDb.saveSettings({
+      ...settings,
+      googleDrive: {
+        ...settings.googleDrive,
+        clientSecret: 'SUPERSECRET-DRIVE-SEC',
+        refreshToken: 'SUPERSECRET-REFRESH',
+      },
+      whatsapp: { ...settings.whatsapp, accessToken: 'SUPERSECRET-TOKEN' },
+    });
 
     for (const includeSettings of [true, false]) {
       const serialised = JSON.stringify(snapshotDb.createSnapshot(includeSettings));
-      ok(!serialised.includes('SUPERSECRET-PW'), `password leaked (includeSettings=${includeSettings})`);
+      ok(!serialised.includes('SUPERSECRET-DRIVE-SEC'), `clientSecret leaked (includeSettings=${includeSettings})`);
+      ok(!serialised.includes('SUPERSECRET-REFRESH'), `refreshToken leaked (includeSettings=${includeSettings})`);
       ok(!serialised.includes('SUPERSECRET-TOKEN'), `token leaked (includeSettings=${includeSettings})`);
     }
     settingsDb.saveSettings(settings);
@@ -168,11 +175,17 @@ H.run('security', async () => {
 
   check('the printed invoice never carries a credential', () => {
     const settings = settingsDb.getSettings();
-    settingsDb.saveSettings({ ...settings,
-      firebase: { ...settings.firebase, password: 'SUPERSECRET-PW', apiKey: 'SUPERSECRET-KEY' },
-      whatsapp: { ...settings.whatsapp, accessToken: 'SUPERSECRET-TOKEN' } });
+    settingsDb.saveSettings({
+      ...settings,
+      googleDrive: {
+        ...settings.googleDrive,
+        clientSecret: 'SUPERSECRET-DRIVE-SEC',
+        refreshToken: 'SUPERSECRET-REFRESH',
+      },
+      whatsapp: { ...settings.whatsapp, accessToken: 'SUPERSECRET-TOKEN' },
+    });
     const html = documents.buildInvoiceHtml(makeInvoice());
-    for (const secret of ['SUPERSECRET-PW', 'SUPERSECRET-KEY', 'SUPERSECRET-TOKEN']) {
+    for (const secret of ['SUPERSECRET-DRIVE-SEC', 'SUPERSECRET-REFRESH', 'SUPERSECRET-TOKEN']) {
       ok(!html.includes(secret), `${secret} appears on the printed bill`);
     }
     settingsDb.saveSettings(settings);
@@ -181,7 +194,7 @@ H.run('security', async () => {
   check('no credential is hardcoded in the source', () => {
     for (const file of ['electron/main/services/cloud.ts', 'electron/main/services/whatsapp.ts', 'shared/defaults.ts']) {
       const source = read(file);
-      ok(!/AIza[0-9A-Za-z_-]{30,}/.test(source), `a Firebase API key is hardcoded in ${file}`);
+      ok(!/GOCSPX-[0-9A-Za-z_-]{20,}/.test(source), `a Google OAuth secret is hardcoded in ${file}`);
       ok(!/EAA[0-9A-Za-z]{40,}/.test(source), `a Meta access token is hardcoded in ${file}`);
     }
   });

@@ -4,7 +4,7 @@ import { closeDb, getDb } from './db/connection';
 import { getSettings } from './db/settings';
 import { registerIpcHandlers } from './ipc';
 import { buildMenu } from './menu';
-import { autoBackupToFolder } from './services/backup';
+import { autoBackupToFolder, startAutoSync, stopAutoSync } from './services/backup';
 import { disposeRenderWindow } from './services/documents';
 
 // Date inputs and number formatting follow the Chromium locale, so pin it to
@@ -89,6 +89,7 @@ void app.whenReady().then(() => {
   getDb();
   registerIpcHandlers();
   createWindow();
+  startAutoSync();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -100,6 +101,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  stopAutoSync();
   autoBackupToFolder();
   disposeRenderWindow();
   closeDb();

@@ -1,5 +1,6 @@
 import type { Customer, InvoiceListRow } from '../../../shared/types';
 import { getDb } from './connection';
+import { markSyncDirty } from './settings';
 
 interface CustomerRow {
   id: number;
@@ -105,6 +106,7 @@ export function saveCustomer(customer: Customer): Customer {
       customer.notes.trim(),
       existingId,
     );
+    markSyncDirty();
     return getCustomer(existingId)!;
   }
 
@@ -123,11 +125,13 @@ export function saveCustomer(customer: Customer): Customer {
       customer.notes.trim(),
     );
 
+  markSyncDirty();
   return getCustomer(Number(result.lastInsertRowid))!;
 }
 
 export function deleteCustomer(id: number): void {
   getDb().prepare(`DELETE FROM customers WHERE id = ?`).run(id);
+  markSyncDirty();
 }
 
 export function customerHistory(id: number): InvoiceListRow[] {

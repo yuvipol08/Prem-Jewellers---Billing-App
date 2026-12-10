@@ -59,6 +59,14 @@ const api: BillingApi = {
     cloudRestore: () => ipcRenderer.invoke(IPC.backupCloudRestore),
     testCloud: () => ipcRenderer.invoke(IPC.backupTestCloud),
     emergency: (confirmation) => ipcRenderer.invoke(IPC.backupEmergency, confirmation),
+    connectDrive: (request) => ipcRenderer.invoke(IPC.backupDriveConnect, request),
+    disconnectDrive: () => ipcRenderer.invoke(IPC.backupDriveDisconnect),
+    notifyOnline: (online) => ipcRenderer.invoke(IPC.backupNotifyOnline, online),
+    onStatusChanged: (listener) => {
+      const handler = (_event: unknown, status: Parameters<typeof listener>[0]) => listener(status);
+      ipcRenderer.on(IPC.backupStatusChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.backupStatusChanged, handler);
+    },
   },
   on: (channel, listener) => {
     if (channel !== 'menu-action') return () => undefined;

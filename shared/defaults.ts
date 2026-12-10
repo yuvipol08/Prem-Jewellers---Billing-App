@@ -58,13 +58,15 @@ export const LOCKED_SHOP_FIELDS = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   shop: DEFAULT_SHOP,
-  firebase: {
-    projectId: '',
-    apiKey: '',
-    email: '',
-    password: '',
-    namespace: 'prem-jewellers',
+  googleDrive: {
     enabled: false,
+    autoSync: true,
+    clientId: '',
+    clientSecret: '',
+    refreshToken: '',
+    accountEmail: '',
+    folderName: 'Prem Jewellers Backups',
+    folderId: '',
   },
   whatsapp: {
     useCloudApi: false,

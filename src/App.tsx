@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEVELOPER, missingBusinessDetails } from '@shared/business';
-import type { Invoice } from '@shared/types';
+import type { CloudStatus, Invoice } from '@shared/types';
 import { AboutDialog } from './components/AboutDialog';
 import { ShortcutsHelp } from './components/ShortcutsHelp';
 import { api } from './lib/api';
@@ -43,6 +43,7 @@ export function App() {
   // Statutory fields still blank in the locked identity module.
   const pendingDetails = useMemo(() => missingBusinessDetails(), []);
   const [version, setVersion] = useState('');
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
   // Bumped whenever data changes, so list screens reload when they come forward.
   const [dataToken, setDataToken] = useState(0);
 
@@ -55,7 +56,13 @@ export function App() {
 
   useEffect(() => {
     void api().app.getVersion().then(setVersion);
+    void api().backup.cloudStatus().then(setCloudStatus);
+    return api().backup.onStatusChanged(setCloudStatus);
   }, []);
+
+  useEffect(() => {
+    void api().backup.notifyOnline(online);
+  }, [online]);
 
   const openInBilling = useCallback((invoice: Invoice) => {
     setPendingInvoice(invoice);
@@ -219,8 +226,19 @@ export function App() {
         </nav>
 
         <div className="topbar-end">
-          <span className={`status-dot${online ? '' : ' offline'}`}>
-            {online ? 'Online' : 'Offline'}
+          <span
+            className={`status-dot${online ? '' : ' offline'}`}
+            title={cloudStatus?.lastError ?? undefined}
+          >
+            {!online
+              ? 'Offline'
+              : cloudStatus?.configured
+                ? cloudStatus.syncing
+                  ? 'Online · Syncing…'
+                  : cloudStatus.pendingChanges > 0
+                    ? `Online · ${cloudStatus.pendingChanges} pending`
+                    : 'Online · Synced'
+                : 'Online'}
           </span>
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => setShowShortcuts(true)}>
             Shortcuts <kbd>F1</kbd>

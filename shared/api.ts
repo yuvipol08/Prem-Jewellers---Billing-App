@@ -53,9 +53,21 @@ export interface EmergencyBackupReport {
   uploadedInvoices: number;
   uploadedCustomers: number;
   verified: boolean;
-  /** Firestore document id of the uploaded archive, for locating it later. */
+  /** Google Drive file id / archive name of the uploaded database backup. */
   archiveId: string;
   clearedLocalData: boolean;
+}
+
+export interface DriveConnectRequest {
+  clientId: string;
+  clientSecret: string;
+  folderName?: string;
+}
+
+export interface DriveConnectResult {
+  accountEmail: string;
+  folderId: string;
+  folderName: string;
 }
 
 /** The full surface exposed to the renderer through the context bridge. */
@@ -110,6 +122,10 @@ export interface BillingApi {
     cloudRestore(): Promise<OperationResult<{ invoices: number; customers: number }>>;
     testCloud(): Promise<OperationResult>;
     emergency(confirmation: string): Promise<OperationResult<EmergencyBackupReport>>;
+    connectDrive(request: DriveConnectRequest): Promise<OperationResult<DriveConnectResult>>;
+    disconnectDrive(): Promise<OperationResult>;
+    notifyOnline(online: boolean): Promise<void>;
+    onStatusChanged(listener: (status: CloudStatus) => void): () => void;
   };
   on(channel: 'menu-action', listener: (action: string) => void): () => void;
 }
@@ -151,6 +167,10 @@ export const IPC = {
   backupCloudRestore: 'backup:cloud-restore',
   backupTestCloud: 'backup:test-cloud',
   backupEmergency: 'backup:emergency',
+  backupDriveConnect: 'backup:drive-connect',
+  backupDriveDisconnect: 'backup:drive-disconnect',
+  backupNotifyOnline: 'backup:notify-online',
+  backupStatusChanged: 'backup:status-changed',
   menuAction: 'menu-action',
 } as const;
 

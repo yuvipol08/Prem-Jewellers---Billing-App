@@ -19,7 +19,7 @@ shared/          pure domain code, imported by BOTH sides
 
 electron/main/   the only process with disk, network and print access
   db/            better-sqlite3: connection, migrations, repositories, snapshot
-  services/      documents (PDF/print), whatsapp, cloud (Firebase REST), backup
+  services/      documents (PDF/print), whatsapp, cloud (Google Drive REST), googleAuth, backup
   ipc.ts         every channel, each wrapped so failures return {ok,message}
   index.ts       lifecycle, window, single-instance lock, navigation guards
 
@@ -43,6 +43,7 @@ SQLite via `better-sqlite3`, WAL mode, `synchronous = NORMAL`, foreign keys on.
 | `invoice_items` | line items, cascade-deleted with their invoice |
 | `settings` | one JSON blob under key `app_settings` |
 | `sync_state` | last cloud backup / sync timestamps |
+| `cloud_backups` | local audit log of cloud uploads, emergency backups and restores |
 
 Totals are stored, not recomputed on read. This is deliberate: changing the default GST rate or a
 making-charge mode next year must never alter what an old bill says.
@@ -143,22 +144,23 @@ rebuild that this project does not need.
 
 ## Cloud storage layout
 
-Firestore, via REST — no Firebase SDK is bundled. Collections are namespaced:
+Google Drive REST API v3 + OAuth 2.0 (PKCE Desktop loopback flow) — no Google SDK is bundled.
+Instead of syncing records to an online database, the app stores the unencrypted, credential-scrubbed
+SQLite `.db` file directly in a dedicated Google Drive folder (`Prem Jewellers Backups` by default):
 
 ```
-{namespace}__invoices/{invoiceNo}       one document per bill
-{namespace}__customers/{id}             one document per customer
-{namespace}__manifests/latest           counts and checksum of the last backup
-{namespace}__archives/{archiveId}       emergency archive manifest
-{namespace}__archives/{archiveId}__partN chunks of the archive
-{namespace}__health/connection-check    written by Test Connection
+Prem Jewellers Backups/
+  prem-jewellers-snapshot-<timestamp>.db     manual / 2-hour auto-sync snapshots (last 5 kept)
+  prem-jewellers-emergency-<timestamp>.db    snapshot created by Quick Erase (counts toward last 5)
+  prem-jewellers-health.json                 written and read back by Test Connection
 ```
 
-Each document stores its payload as one JSON string plus a SHA-256 checksum, so a restore can
-prove the data came back byte-identical.
-
-**Archives are chunked at 600 KB.** Firestore caps a document at 1 MiB; a single-document archive
-failed at roughly 1,565 invoices. Do not remove the chunking.
+`exportCleanDatabaseFile()` uses SQLite's online `backup()` API, strips `googleDrive.refreshToken`,
+`googleDrive.clientSecret`, and `whatsapp.accessToken`, and runs `VACUUM` with `secure_delete = ON`
+so zero secret bytes remain in the uploaded `.db` file. SHA-256 checksums are stored in
+`appProperties.sha256` and verified on download alongside `PRAGMA integrity_check`. Automatic sync
+runs every 2 hours (`AUTO_SYNC_INTERVAL_MS`), and `pruneOldBackupSnapshots()` retains only the newest
+5 `.db` files in the Drive folder.
 
 ## Printing
 
