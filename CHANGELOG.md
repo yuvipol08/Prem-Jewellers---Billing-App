@@ -5,6 +5,36 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Cloud backup moved from Firebase Firestore to Google Drive (`.db` snapshots).** The app no
+  longer uses an online database; instead, it exports a standalone, unencrypted, credential-free
+  copy of `prem-jewellers.db` using SQLite's online `backup()` API (`VACUUM` + `secure_delete = ON`)
+  and stores it in the shop's Google Drive via REST API v3 and OAuth 2.0 (Desktop PKCE).
+- **Retain last 5 Drive snapshots.** Each backup creates a timestamped `.db` snapshot and
+  automatically deletes older `.db` files in the Drive folder beyond the newest 5.
+- **2-hour automatic background sync.** When enabled and online, pending changes upload
+  automatically every 2 hours (`AUTO_SYNC_INTERVAL_MS`) instead of after every edit.
+- **Verified Quick Erase & Restore.** Emergency Backup & Clear Device downloads the uploaded `.db`
+  snapshot back and verifies both its SHA-256 checksum and `PRAGMA integrity_check` before wiping
+  local data; Cloud Restore replaces the database atomically while preserving local credentials.
+
+### Added
+
+- **Owner Mode & Stealth Lock.** `Cloud Backup`, `Emergency`, and the topbar `Online`/`Offline`
+  status tag are hidden from counter staff in normal mode. Unlock with `Ctrl+Shift+J` (`Cmd+Shift+J`
+  on macOS) or 5 clicks on the `PJ` logo using the Owner PIN (temporary default `172003`,
+  changeable in Owner Mode, auto-locks after 10 minutes idle).
+- **Offline TridentCrew PIN Reset.** Clicking *Forgot PIN?* generates a single-use 10-minute
+  Challenge Code resolved offline with `scripts/owner-reset-code.mjs`.
+- **PIN-Confirmed Emergency Wipe.** Emergency Backup & Clear Device now confirms via the Owner
+  PIN instead of typing `BACKUP AND CLEAR`.
+- **Master Phase Checklist** at `docs/PHASE_CHECKLIST.md` tracking completed and remaining phases
+  against the project proposal.
+- **Database Migration 2 (`cloud_backups`)** for local audit logging of cloud uploads, restores,
+  and emergency backups.
+- **Live sync indicator** in the topbar (`Online · Synced`, `Syncing…`, `N pending`, `Offline`).
+
 ### Fixed
 
 - **Windows print dialog showed "This app doesn't support print preview."** Electron does not

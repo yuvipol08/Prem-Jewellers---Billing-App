@@ -447,22 +447,37 @@ H.run('ui', async () => {
   });
   await shot('04-dashboard');
 
-  await checkAsync('settings exposes every section including the emergency control', async () => {
+  await checkAsync('settings hides Cloud Backup and Emergency from staff by default', async () => {
     await press('5', { ctrl: true });
     await pause(700);
     ok(await js('!!document.querySelector(".field.locked")'), 'locked identity fields missing');
     ok((await js('document.body.innerText')).toLowerCase().includes('fixed in the software'),
       'no explanation of why the details are locked');
     const sections = await js(`[...document.querySelectorAll('.card-head .btn')].map(b => b.textContent.trim())`);
-    for (const expected of ['Shop Details', 'Invoice & Printing', 'Offline Backup', 'Cloud Backup', 'WhatsApp', 'Emergency']) {
-      ok(sections.includes(expected), `missing settings section: ${expected}`);
+    for (const expected of ['Shop Details', 'Invoice & Printing', 'Offline Backup', 'WhatsApp']) {
+      ok(sections.includes(expected), `missing public settings section: ${expected}`);
     }
+    ok(!sections.includes('Cloud Backup'), 'Cloud Backup should be hidden while locked');
+    ok(!sections.includes('Emergency'), 'Emergency should be hidden while locked');
+    eq(await js(`!!document.querySelector('.status-dot')`), false, 'online tag should be hidden in normal mode');
     return sections.join(', ');
   });
 
-  await checkAsync('the emergency control is disabled until cloud backup is configured', async () => {
-    await js(`[...document.querySelectorAll('.card-head .btn')].find(b => b.textContent.trim() === 'Emergency')?.click()`);
+  await checkAsync('Ctrl+Shift+J unlocks Owner Mode to reveal Cloud Backup, Emergency, and online status', async () => {
+    await press('j', { ctrl: true, shift: true });
+    await pause(400);
+    await type('#owner-unlock-pin', '172003');
+    await js(`document.querySelector('.modal-foot .btn-primary')?.click()`);
     await pause(600);
+
+    eq(await js(`!!document.querySelector('.status-dot')`), true, 'online tag missing in Owner Mode');
+    const sections = await js(`[...document.querySelectorAll('.card-head .btn')].map(b => b.textContent.trim())`);
+    for (const expected of ['Cloud Backup', 'Emergency']) {
+      ok(sections.includes(expected), `missing owner section after unlock: ${expected}`);
+    }
+
+    await js(`[...document.querySelectorAll('.card-head .btn')].find(b => b.textContent.trim() === 'Emergency')?.click()`);
+    await pause(500);
     ok((await js('document.body.innerText')).includes('Emergency Backup'), 'emergency section missing');
     eq(await js(`!!document.querySelector('.btn-danger')?.disabled`), true,
       'the emergency button is enabled without cloud backup configured');
@@ -470,6 +485,15 @@ H.run('ui', async () => {
       'no explanation of why it is disabled');
   });
   await shot('05-settings-emergency');
+
+  await checkAsync('locking Owner Mode hides Cloud Backup, Emergency, and online tag immediately', async () => {
+    await js(`[...document.querySelectorAll('.setup-banner .btn')].find(b => b.textContent.includes('Lock'))?.click()`);
+    await pause(500);
+    const sections = await js(`[...document.querySelectorAll('.card-head .btn')].map(b => b.textContent.trim())`);
+    ok(!sections.includes('Cloud Backup'), 'Cloud Backup still visible after lock');
+    ok(!sections.includes('Emergency'), 'Emergency still visible after lock');
+    eq(await js(`!!document.querySelector('.status-dot')`), false, 'online tag still visible after lock');
+  });
 
   // ================================================================== theme
   group('appearance');
@@ -512,14 +536,14 @@ H.run('ui', async () => {
   // ================================================================ offline
   group('offline behaviour');
 
-  await checkAsync('the header reports offline and billing still works', async () => {
+  await checkAsync('the header keeps status hidden in normal mode, reports offline in Owner Mode, and billing still works', async () => {
     await js(`(() => {
       Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
       window.dispatchEvent(new Event('offline'));
       return true;
     })()`);
     await pause(400);
-    ok((await js('document.body.innerText')).includes('Offline'), 'no offline indicator');
+    eq(await js(`!!document.querySelector('.status-dot')`), false, 'status tag leaked in normal mode while offline');
 
     await press('1', { ctrl: true }); await pause(400);
     // F2 starts a new bill — without it Ctrl+S would correctly *update* the
@@ -534,6 +558,15 @@ H.run('ui', async () => {
     await press('s', { ctrl: true });
     await pause(2000);
     eq(invoicesDb.countInvoices() - before, 1, 'a bill could not be saved while offline');
+
+    await press('j', { ctrl: true, shift: true });
+    await pause(400);
+    await type('#owner-unlock-pin', '172003');
+    await js(`document.querySelector('.modal-foot .btn-primary')?.click()`);
+    await pause(400);
+    ok((await js(`document.querySelector('.status-dot')?.textContent?.trim()`)).includes('Offline'), 'no offline indicator in Owner Mode');
+    await press('j', { ctrl: true, shift: true });
+    await pause(300);
 
     await js(`(() => {
       Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true });

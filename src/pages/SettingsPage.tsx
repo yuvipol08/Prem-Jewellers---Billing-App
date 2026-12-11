@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { EMERGENCY_CONFIRMATION_PHRASE } from '@shared/api';
 import { DEVELOPER } from '@shared/business';
-import type { AppSettings, CloudStatus, MakingChargeMode } from '@shared/types';
+import type { AppSettings, CloudStatus, MakingChargeMode, OwnerStatus } from '@shared/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Modal } from '../components/Modal';
 import { api } from '../lib/api';
 import { formatDateTime } from '../lib/format';
 import { useSettings } from '../lib/SettingsContext';
@@ -10,7 +10,14 @@ import { useToast } from '../lib/useToast';
 
 type Section = 'shop' | 'invoice' | 'backup' | 'cloud' | 'whatsapp' | 'emergency';
 
-const SECTIONS: { id: Section; label: string }[] = [
+const PUBLIC_SECTIONS: { id: Section; label: string }[] = [
+  { id: 'shop', label: 'Shop Details' },
+  { id: 'invoice', label: 'Invoice & Printing' },
+  { id: 'backup', label: 'Offline Backup' },
+  { id: 'whatsapp', label: 'WhatsApp' },
+];
+
+const OWNER_SECTIONS: { id: Section; label: string }[] = [
   { id: 'shop', label: 'Shop Details' },
   { id: 'invoice', label: 'Invoice & Printing' },
   { id: 'backup', label: 'Offline Backup' },
@@ -19,7 +26,13 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: 'emergency', label: 'Emergency' },
 ];
 
-export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
+export function SettingsPage({
+  ownerStatus,
+  onDataChanged,
+}: {
+  ownerStatus: OwnerStatus;
+  onDataChanged(): void;
+}) {
   const { settings, save, reload } = useSettings();
   const toast = useToast();
 
@@ -30,19 +43,39 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
   const [confirmEmergency, setConfirmEmergency] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [confirmCloudRestore, setConfirmCloudRestore] = useState(false);
+  const [showChangePin, setShowChangePin] = useState(false);
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinError, setPinError] = useState('');
   const [dataPath, setDataPath] = useState('');
 
   useEffect(() => setDraft(settings), [settings]);
 
   const refreshCloud = useCallback(async () => {
+    if (!ownerStatus.unlocked) {
+      setCloud(null);
+      return;
+    }
     setCloud(await api().backup.cloudStatus());
-  }, []);
+  }, [ownerStatus.unlocked]);
+
+  useEffect(() => {
+    if (!ownerStatus.unlocked) {
+      if (section === 'cloud' || section === 'emergency') setSection('shop');
+      setConfirmEmergency(false);
+      setConfirmCloudRestore(false);
+      setShowChangePin(false);
+    }
+  }, [ownerStatus.unlocked, section]);
 
   useEffect(() => {
     void refreshCloud();
     void api().app.getDataPath().then(setDataPath);
-    return api().backup.onStatusChanged(setCloud);
-  }, [refreshCloud]);
+    return api().backup.onStatusChanged((next) => {
+      if (ownerStatus.unlocked) setCloud(next);
+    });
+  }, [refreshCloud, ownerStatus.unlocked]);
 
   const patchShop = (changes: Partial<AppSettings['shop']>) =>
     setDraft((current) => ({ ...current, shop: { ...current.shop, ...changes } }));
@@ -90,32 +123,95 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
     [toast],
   );
 
-  const doEmergency = useCallback(async () => {
+  const doEmergency = useCallback(
+    async (ownerPin: string) => {
+      setBusy(true);
+      try {
+        const result = await api().backup.emergency(ownerPin);
+        if (!result.ok) {
+          toast.error(result.message ?? 'Emergency backup failed. Nothing was deleted.');
+          return;
+        }
+        const report = result.data!;
+        toast.success(
+          `${report.uploadedInvoices} invoices and ${report.uploadedCustomers} customers are safe in the cloud. This device has been cleared.`,
+        );
+        setConfirmEmergency(false);
+        onDataChanged();
+        await refreshCloud();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [toast, onDataChanged, refreshCloud],
+  );
+
+  const submitChangePin = useCallback(async () => {
+    if (newPin !== confirmPin) {
+      setPinError('New PIN and confirmation do not match.');
+      return;
+    }
     setBusy(true);
+    setPinError('');
     try {
-      const result = await api().backup.emergency(EMERGENCY_CONFIRMATION_PHRASE);
+      const result = await api().owner.changePin(currentPin, newPin);
       if (!result.ok) {
-        toast.error(result.message ?? 'Emergency backup failed. Nothing was deleted.');
+        setPinError(result.message ?? 'Could not update Owner PIN.');
         return;
       }
-      const report = result.data!;
-      toast.success(
-        `${report.uploadedInvoices} invoices and ${report.uploadedCustomers} customers are safe in the cloud. This device has been cleared.`,
-      );
-      setConfirmEmergency(false);
-      onDataChanged();
-      await refreshCloud();
+      toast.success('Owner PIN updated.');
+      setShowChangePin(false);
+      setCurrentPin('');
+      setNewPin('');
+      setConfirmPin('');
     } finally {
       setBusy(false);
     }
-  }, [toast, onDataChanged, refreshCloud]);
+  }, [currentPin, newPin, confirmPin, toast]);
+
+  const sections = ownerStatus.unlocked ? OWNER_SECTIONS : PUBLIC_SECTIONS;
 
   return (
     <div className="page">
       <div className="page-narrow">
+        {ownerStatus.unlocked ? (
+          <div className="setup-banner" style={{ marginBottom: 12, alignItems: 'center' }}>
+            <span>
+              <strong>Owner Mode unlocked.</strong>{' '}
+              {ownerStatus.usingDefaultPin
+                ? 'Still using the temporary default PIN — change it before handing over.'
+                : 'Cloud Backup and Emergency controls are visible.'}
+            </span>
+            <div className="btn-row" style={{ marginLeft: 'auto' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  setPinError('');
+                  setCurrentPin('');
+                  setNewPin('');
+                  setConfirmPin('');
+                  setShowChangePin(true);
+                }}
+              >
+                Change PIN
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={() => void api().owner.lock()}
+              >
+                Lock Owner Mode
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="card">
           <div className="card-head" style={{ gap: 4, flexWrap: 'wrap' }}>
-            {SECTIONS.map((entry) => (
+            {sections.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
@@ -728,15 +824,94 @@ export function SettingsPage({ onDataChanged }: { onDataChanged(): void }) {
           danger
           busy={busy}
           confirmLabel="Upload, Verify & Clear"
-          requirePhrase={EMERGENCY_CONFIRMATION_PHRASE}
+          requirePin
           message={
             'This will upload your database file to Google Drive, download and verify it, ' +
             'and then permanently erase all business records from this computer.\n\n' +
             'Nothing is deleted unless the upload is verified first.'
           }
           onCancel={() => setConfirmEmergency(false)}
-          onConfirm={() => void doEmergency()}
+          onConfirm={(pin) => void doEmergency(pin ?? '')}
         />
+      ) : null}
+
+      {showChangePin ? (
+        <Modal
+          title="Change Owner PIN"
+          onClose={busy ? () => undefined : () => setShowChangePin(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => setShowChangePin(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void submitChangePin()}
+              >
+                {busy ? <span className="spinner" /> : null}
+                Save New PIN
+              </button>
+            </>
+          }
+        >
+          <div className="field-grid" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="field">
+              <label htmlFor="pin-current">Current Owner PIN</label>
+              <input
+                id="pin-current"
+                className="input mono"
+                type="password"
+                autoFocus
+                autoComplete="off"
+                value={currentPin}
+                disabled={busy}
+                onChange={(event) => setCurrentPin(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="pin-new">New Owner PIN</label>
+              <input
+                id="pin-new"
+                className="input mono"
+                type="password"
+                autoComplete="off"
+                value={newPin}
+                disabled={busy}
+                onChange={(event) => setNewPin(event.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="pin-confirm">Confirm New PIN</label>
+              <input
+                id="pin-confirm"
+                className="input mono"
+                type="password"
+                autoComplete="off"
+                value={confirmPin}
+                disabled={busy}
+                onChange={(event) => setConfirmPin(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !busy) {
+                    event.preventDefault();
+                    void submitChangePin();
+                  }
+                }}
+              />
+            </div>
+          </div>
+          {pinError ? (
+            <p className="error-text" style={{ marginBottom: 0, marginTop: 10 }}>
+              {pinError}
+            </p>
+          ) : null}
+        </Modal>
       ) : null}
     </div>
   );

@@ -19,7 +19,7 @@ shared/          pure domain code, imported by BOTH sides
 
 electron/main/   the only process with disk, network and print access
   db/            better-sqlite3: connection, migrations, repositories, snapshot
-  services/      documents (PDF/print), whatsapp, cloud (Google Drive REST), googleAuth, backup
+  services/      documents (PDF/print), whatsapp, cloud (Google Drive REST), googleAuth, ownerAuth, backup
   ipc.ts         every channel, each wrapped so failures return {ok,message}
   index.ts       lifecycle, window, single-instance lock, navigation guards
 

@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const H = require('./_harness.cjs');
-const { check, checkAsync, eq, group, isolate, makeInvoice, mod, ok } = H;
+const { check, checkAsync, eq, group, isolate, makeInvoice, mod, ok, throws } = H;
 
 isolate('security');
 
@@ -197,6 +197,13 @@ H.run('security', async () => {
       ok(!/GOCSPX-[0-9A-Za-z_-]{20,}/.test(source), `a Google OAuth secret is hardcoded in ${file}`);
       ok(!/EAA[0-9A-Za-z]{40,}/.test(source), `a Meta access token is hardcoded in ${file}`);
     }
+  });
+
+  check('owner-only actions reject calls while Owner Mode is locked', () => {
+    mod('electron/main/services/backup.js');
+    const ownerAuth = mod('electron/main/services/ownerAuth.js');
+    ownerAuth.lockOwnerSession();
+    throws(() => ownerAuth.requireOwnerUnlocked(), /Owner Mode is locked/i);
   });
 
   // ============================================================= edge cases

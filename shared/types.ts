@@ -211,6 +211,17 @@ export interface CloudStatus {
   pendingChanges: number;
 }
 
+export interface OwnerStatus {
+  unlocked: boolean;
+  usingDefaultPin: boolean;
+  expiresAt: number | null;
+}
+
+export interface OwnerResetChallenge {
+  challenge: string;
+  expiresAt: number;
+}
+
 export interface BackupManifest {
   version: number;
   createdAt: string;

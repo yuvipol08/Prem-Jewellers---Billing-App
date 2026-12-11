@@ -6,7 +6,7 @@ import type { AppSettings, Customer, Invoice } from '../../../shared/types';
 import { backupDatabaseToFile, getDb, swapDatabaseFile } from './connection';
 import { listCustomers, saveCustomer } from './customers';
 import { getInvoice, getInvoiceByNumber, listInvoices, saveInvoice } from './invoices';
-import { getSettings, saveSettings } from './settings';
+import { getOwnerPinHash, getSettings, saveSettings, setOwnerPinHash } from './settings';
 
 export const SNAPSHOT_VERSION = 1;
 
@@ -170,6 +170,7 @@ export async function exportCleanDatabaseFile(destPath: string): Promise<Exporte
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(JSON.stringify(settings));
+    tempDb.prepare(`DELETE FROM settings WHERE key = 'owner_pin_hash'`).run();
     tempDb.prepare(`DELETE FROM sync_state`).run();
     tempDb.exec('VACUUM');
 
@@ -244,6 +245,7 @@ export function validateDatabaseFile(filePath: string): RestoreCounts {
 export function restoreDatabaseFile(sourcePath: string): RestoreCounts {
   const counts = validateDatabaseFile(sourcePath);
   const current = getSettings();
+  const currentOwnerPinHash = getOwnerPinHash();
 
   swapDatabaseFile(sourcePath);
 
@@ -259,6 +261,10 @@ export function restoreDatabaseFile(sourcePath: string): RestoreCounts {
       accessToken: current.whatsapp.accessToken,
     },
   });
+
+  if (currentOwnerPinHash) {
+    setOwnerPinHash(currentOwnerPinHash);
+  }
 
   return counts;
 }

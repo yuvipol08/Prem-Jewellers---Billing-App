@@ -58,7 +58,7 @@ const api: BillingApi = {
     cloudBackup: () => ipcRenderer.invoke(IPC.backupCloudBackup),
     cloudRestore: () => ipcRenderer.invoke(IPC.backupCloudRestore),
     testCloud: () => ipcRenderer.invoke(IPC.backupTestCloud),
-    emergency: (confirmation) => ipcRenderer.invoke(IPC.backupEmergency, confirmation),
+    emergency: (ownerPin) => ipcRenderer.invoke(IPC.backupEmergency, ownerPin),
     connectDrive: (request) => ipcRenderer.invoke(IPC.backupDriveConnect, request),
     disconnectDrive: () => ipcRenderer.invoke(IPC.backupDriveDisconnect),
     notifyOnline: (online) => ipcRenderer.invoke(IPC.backupNotifyOnline, online),
@@ -66,6 +66,20 @@ const api: BillingApi = {
       const handler = (_event: unknown, status: Parameters<typeof listener>[0]) => listener(status);
       ipcRenderer.on(IPC.backupStatusChanged, handler);
       return () => ipcRenderer.removeListener(IPC.backupStatusChanged, handler);
+    },
+  },
+  owner: {
+    status: () => ipcRenderer.invoke(IPC.ownerStatus),
+    unlock: (pin) => ipcRenderer.invoke(IPC.ownerUnlock, pin),
+    lock: () => ipcRenderer.invoke(IPC.ownerLock),
+    changePin: (currentPin, newPin) => ipcRenderer.invoke(IPC.ownerChangePin, currentPin, newPin),
+    requestResetChallenge: () => ipcRenderer.invoke(IPC.ownerResetChallenge),
+    confirmReset: (responseCode, newPin) =>
+      ipcRenderer.invoke(IPC.ownerResetConfirm, responseCode, newPin),
+    onStatusChanged: (listener) => {
+      const handler = (_event: unknown, status: Parameters<typeof listener>[0]) => listener(status);
+      ipcRenderer.on(IPC.ownerStatusChanged, handler);
+      return () => ipcRenderer.removeListener(IPC.ownerStatusChanged, handler);
     },
   },
   on: (channel, listener) => {

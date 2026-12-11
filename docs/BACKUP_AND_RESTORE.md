@@ -53,6 +53,17 @@ The file's checksum is verified first; a damaged or edited file is refused rathe
 half-imported. Restoring is safe to repeat — bills are matched by invoice number and customers by
 mobile number, so importing the same backup twice does not double the books.
 
+## Owner Mode (Hidden Cloud & Emergency Controls)
+
+**Cloud Backup** and **Emergency** are hidden from counter staff by default, and the topbar
+Online/Offline & sync badge is completely hidden in normal mode (visible only when Owner Mode is unlocked).
+
+- **Unlock:** Press `Ctrl+Shift+J` (`Cmd+Shift+J` on macOS) or click the **PJ** logo 5 times quickly,
+  then enter the Owner PIN (temporary default PIN: `172003` — change it right away using **Change PIN**).
+- **Auto-lock:** Owner Mode locks automatically after 10 minutes of inactivity, or immediately via **Lock Owner Mode**.
+- **Forgot PIN (offline reset):** Click **Forgot PIN?** in the unlock prompt, call **TridentCrew**
+  (`9096310817`) with the 8-character Challenge Code, and enter the one-time Response Code to set a new PIN.
+
 ## Setting up cloud backup (Google Drive)
 
 One-time setup, needs a Google account and a Google Cloud OAuth Desktop client.
@@ -108,7 +119,7 @@ Do this once, on test data, before the shop relies on it.
 3. Set **Google Drive Folder Name** to `Prem Jewellers Test Backups` so nothing mixes with real data.
 4. **Test Connection** — must pass.
 5. **Back Up Now** — then confirm `prem-jewellers-snapshot-*.db` appears in that Google Drive folder.
-6. **Emergency Backup & Clear Device** → type `BACKUP AND CLEAR` → confirm.
+6. **Emergency Backup & Clear Device** → enter your **Owner PIN** → confirm.
 7. Confirm the app is empty but Settings survived.
 8. **Restore From Cloud** — everything comes back.
 9. Set the folder name back to `Prem Jewellers Backups`.

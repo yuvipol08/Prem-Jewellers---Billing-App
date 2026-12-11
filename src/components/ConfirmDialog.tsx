@@ -8,8 +8,10 @@ interface ConfirmDialogProps {
   danger?: boolean;
   /** When set, the confirm button stays disabled until this phrase is typed. */
   requirePhrase?: string;
+  /** When true, prompts for the Owner PIN and passes it to `onConfirm`. */
+  requirePin?: boolean;
   busy?: boolean;
-  onConfirm(): void;
+  onConfirm(input?: string): void;
   onCancel(): void;
 }
 
@@ -19,12 +21,15 @@ export function ConfirmDialog({
   confirmLabel = 'Confirm',
   danger,
   requirePhrase,
+  requirePin,
   busy,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const [typed, setTyped] = useState('');
   const phraseMatches = !requirePhrase || typed.trim().toUpperCase() === requirePhrase.toUpperCase();
+  const pinProvided = !requirePin || typed.trim().length >= 4;
+  const canConfirm = phraseMatches && pinProvided;
 
   return (
     <Modal
@@ -38,8 +43,8 @@ export function ConfirmDialog({
           <button
             type="button"
             className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
-            onClick={onConfirm}
-            disabled={busy || !phraseMatches}
+            onClick={() => onConfirm(typed)}
+            disabled={busy || !canConfirm}
           >
             {busy ? <span className="spinner" /> : null}
             {confirmLabel}
@@ -63,6 +68,28 @@ export function ConfirmDialog({
             disabled={busy}
             onChange={(event) => setTyped(event.target.value)}
             placeholder={requirePhrase}
+          />
+        </div>
+      ) : null}
+      {requirePin ? (
+        <div className="field" style={{ marginTop: 16 }}>
+          <label htmlFor="confirm-pin">Enter Owner PIN to confirm</label>
+          <input
+            id="confirm-pin"
+            className="input mono"
+            type="password"
+            value={typed}
+            autoFocus
+            autoComplete="off"
+            disabled={busy}
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && canConfirm && !busy) {
+                event.preventDefault();
+                onConfirm(typed);
+              }
+            }}
+            placeholder="Owner PIN"
           />
         </div>
       ) : null}

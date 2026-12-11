@@ -8,6 +8,8 @@ import type {
   InvoiceFilter,
   InvoiceListRow,
   OperationResult,
+  OwnerResetChallenge,
+  OwnerStatus,
 } from './types';
 
 export interface SaveInvoiceResult {
@@ -121,11 +123,20 @@ export interface BillingApi {
     cloudBackup(): Promise<OperationResult<{ invoices: number; customers: number }>>;
     cloudRestore(): Promise<OperationResult<{ invoices: number; customers: number }>>;
     testCloud(): Promise<OperationResult>;
-    emergency(confirmation: string): Promise<OperationResult<EmergencyBackupReport>>;
+    emergency(ownerPin: string): Promise<OperationResult<EmergencyBackupReport>>;
     connectDrive(request: DriveConnectRequest): Promise<OperationResult<DriveConnectResult>>;
     disconnectDrive(): Promise<OperationResult>;
     notifyOnline(online: boolean): Promise<void>;
     onStatusChanged(listener: (status: CloudStatus) => void): () => void;
+  };
+  owner: {
+    status(): Promise<OwnerStatus>;
+    unlock(pin: string): Promise<OperationResult<OwnerStatus>>;
+    lock(): Promise<OperationResult<OwnerStatus>>;
+    changePin(currentPin: string, newPin: string): Promise<OperationResult<OwnerStatus>>;
+    requestResetChallenge(): Promise<OperationResult<OwnerResetChallenge>>;
+    confirmReset(responseCode: string, newPin: string): Promise<OperationResult<OwnerStatus>>;
+    onStatusChanged(listener: (status: OwnerStatus) => void): () => void;
   };
   on(channel: 'menu-action', listener: (action: string) => void): () => void;
 }
@@ -171,8 +182,12 @@ export const IPC = {
   backupDriveDisconnect: 'backup:drive-disconnect',
   backupNotifyOnline: 'backup:notify-online',
   backupStatusChanged: 'backup:status-changed',
+  ownerStatus: 'owner:status',
+  ownerUnlock: 'owner:unlock',
+  ownerLock: 'owner:lock',
+  ownerChangePin: 'owner:change-pin',
+  ownerResetChallenge: 'owner:reset-challenge',
+  ownerResetConfirm: 'owner:reset-confirm',
+  ownerStatusChanged: 'owner:status-changed',
   menuAction: 'menu-action',
 } as const;
-
-/** Typing this exact phrase is what arms the emergency wipe. */
-export const EMERGENCY_CONFIRMATION_PHRASE = 'BACKUP AND CLEAR';

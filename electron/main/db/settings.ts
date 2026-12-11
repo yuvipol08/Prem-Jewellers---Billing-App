@@ -3,6 +3,23 @@ import type { AppSettings } from '../../../shared/types';
 import { getDb } from './connection';
 
 const SETTINGS_KEY = 'app_settings';
+const OWNER_PIN_HASH_KEY = 'owner_pin_hash';
+
+export function getOwnerPinHash(): string | null {
+  const row = getDb()
+    .prepare<[string]>(`SELECT value FROM settings WHERE key = ?`)
+    .get(OWNER_PIN_HASH_KEY) as { value: string } | undefined;
+  return row && row.value ? row.value : null;
+}
+
+export function setOwnerPinHash(hash: string): void {
+  getDb()
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    )
+    .run(OWNER_PIN_HASH_KEY, hash);
+}
 
 /** Deep-merges stored settings over the defaults so new keys appear after an upgrade. */
 function mergeSettings(stored: unknown): AppSettings {

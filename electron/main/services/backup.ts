@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BrowserWindow, dialog } from 'electron';
-import { EMERGENCY_CONFIRMATION_PHRASE } from '../../../shared/api';
 import type { BackupManifest, CloudStatus } from '../../../shared/types';
 import {
   clearLocalData,
@@ -18,10 +17,12 @@ import {
 import {
   clearDirtyChanges,
   getDirtyChangeCount,
+  getOwnerPinHash,
   getSettings,
   getSyncValue,
   recordCloudBackup,
   saveSettings,
+  setOwnerPinHash,
   setSyncValue,
 } from '../db/settings';
 import {
@@ -38,6 +39,12 @@ import {
   snapshotDbFileName,
   uploadDatabaseBackup,
 } from './cloud';
+import { configureOwnerPinStore, verifyOwnerPin } from './ownerAuth';
+
+configureOwnerPinStore({
+  readHash: getOwnerPinHash,
+  writeHash: setOwnerPinHash,
+});
 
 const LAST_CLOUD_BACKUP = 'last_cloud_backup_at';
 const LAST_CLOUD_SYNC = 'last_cloud_sync_at';
@@ -504,10 +511,11 @@ export interface EmergencyReport {
  * integrity, and only then erase the device. If any step fails, nothing is
  * deleted so a failed upload can never cost the shop its records.
  */
-export async function emergencyBackupAndClear(confirmation: string): Promise<EmergencyReport> {
-  if (confirmation.trim().toUpperCase() !== EMERGENCY_CONFIRMATION_PHRASE) {
-    throw new Error(`Type "${EMERGENCY_CONFIRMATION_PHRASE}" exactly to confirm.`);
+export async function emergencyBackupAndClear(ownerPin: string): Promise<EmergencyReport> {
+  if (!ownerPin || !ownerPin.trim()) {
+    throw new Error('Enter your Owner PIN to confirm.');
   }
+  verifyOwnerPin(ownerPin);
 
   const { googleDrive } = getSettings();
   if (!isCloudConfigured(googleDrive)) {

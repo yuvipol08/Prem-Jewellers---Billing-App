@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEVELOPER, missingBusinessDetails } from '@shared/business';
-import type { CloudStatus, Invoice } from '@shared/types';
+import type { CloudStatus, Invoice, OwnerStatus } from '@shared/types';
 import { AboutDialog } from './components/AboutDialog';
+import { OwnerUnlockModal } from './components/OwnerUnlockModal';
 import { ShortcutsHelp } from './components/ShortcutsHelp';
 import { api } from './lib/api';
 import { useOnlineStatus } from './lib/hooks';
@@ -44,8 +45,15 @@ export function App() {
   const pendingDetails = useMemo(() => missingBusinessDetails(), []);
   const [version, setVersion] = useState('');
   const [cloudStatus, setCloudStatus] = useState<CloudStatus | null>(null);
+  const [ownerStatus, setOwnerStatus] = useState<OwnerStatus>({
+    unlocked: false,
+    usingDefaultPin: true,
+    expiresAt: null,
+  });
+  const [showOwnerUnlock, setShowOwnerUnlock] = useState(false);
   // Bumped whenever data changes, so list screens reload when they come forward.
   const [dataToken, setDataToken] = useState(0);
+  const brandClicksRef = useRef<number[]>([]);
 
   const billingHandle = useRef<BillingPageHandle | null>(null);
   const registerHandle = useCallback((handle: BillingPageHandle) => {
@@ -56,13 +64,38 @@ export function App() {
 
   useEffect(() => {
     void api().app.getVersion().then(setVersion);
+    void api().owner.status().then(setOwnerStatus);
     void api().backup.cloudStatus().then(setCloudStatus);
-    return api().backup.onStatusChanged(setCloudStatus);
+    const unsubCloud = api().backup.onStatusChanged(setCloudStatus);
+    const unsubOwner = api().owner.onStatusChanged((next) => {
+      setOwnerStatus(next);
+      if (next.unlocked) {
+        void api().backup.cloudStatus().then(setCloudStatus);
+      } else {
+        setCloudStatus(null);
+      }
+    });
+    return () => {
+      unsubCloud();
+      unsubOwner();
+    };
   }, []);
 
   useEffect(() => {
     void api().backup.notifyOnline(online);
   }, [online]);
+
+  const handleBrandClick = useCallback(() => {
+    if (ownerStatus.unlocked) return;
+    const now = Date.now();
+    const recent = brandClicksRef.current.filter((t) => now - t < 2000);
+    recent.push(now);
+    brandClicksRef.current = recent;
+    if (recent.length >= 5) {
+      brandClicksRef.current = [];
+      setShowOwnerUnlock(true);
+    }
+  }, [ownerStatus.unlocked]);
 
   const openInBilling = useCallback((invoice: Invoice) => {
     setPendingInvoice(invoice);
@@ -146,6 +179,18 @@ export function App() {
       }
       if (!modifier) return;
 
+      if (event.shiftKey && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        if (ownerStatus.unlocked) {
+          void api().owner.lock().then((res) => {
+            if (res.ok && res.data) setOwnerStatus(res.data);
+          });
+        } else {
+          setShowOwnerUnlock(true);
+        }
+        return;
+      }
+
       if (event.key === 'Enter') {
         event.preventDefault();
         // One action, not save-then-print: firing both independently let print
@@ -185,7 +230,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [runAction]);
+  }, [runAction, ownerStatus.unlocked]);
 
   if (loading) {
     return (
@@ -201,7 +246,9 @@ export function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">PJ</span>
+          <span className="brand-mark" onClick={handleBrandClick}>
+            PJ
+          </span>
           <div>
             <div className="brand-name">{settings.shop.shopName}</div>
             <div className="brand-sub">
@@ -226,20 +273,22 @@ export function App() {
         </nav>
 
         <div className="topbar-end">
-          <span
-            className={`status-dot${online ? '' : ' offline'}`}
-            title={cloudStatus?.lastError ?? undefined}
-          >
-            {!online
-              ? 'Offline'
-              : cloudStatus?.configured
-                ? cloudStatus.syncing
-                  ? 'Online · Syncing…'
-                  : cloudStatus.pendingChanges > 0
-                    ? `Online · ${cloudStatus.pendingChanges} pending`
-                    : 'Online · Synced'
-                : 'Online'}
-          </span>
+          {ownerStatus.unlocked ? (
+            <span
+              className={`status-dot${online ? '' : ' offline'}`}
+              title={cloudStatus?.lastError ?? undefined}
+            >
+              {!online
+                ? 'Offline'
+                : cloudStatus?.configured
+                  ? cloudStatus.syncing
+                    ? 'Online · Syncing…'
+                    : cloudStatus.pendingChanges > 0
+                      ? `Online · ${cloudStatus.pendingChanges} pending`
+                      : 'Online · Synced'
+                  : 'Online'}
+            </span>
+          ) : null}
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => setShowShortcuts(true)}>
             Shortcuts <kbd>F1</kbd>
           </button>
@@ -284,11 +333,23 @@ export function App() {
         {tab === 'dashboard' ? (
           <DashboardPage onOpenInvoice={viewInvoice} refreshToken={dataToken} />
         ) : null}
-        {tab === 'settings' ? <SettingsPage onDataChanged={invalidate} /> : null}
+        {tab === 'settings' ? (
+          <SettingsPage ownerStatus={ownerStatus} onDataChanged={invalidate} />
+        ) : null}
       </main>
 
       {showShortcuts ? <ShortcutsHelp onClose={() => setShowShortcuts(false)} /> : null}
       {showAbout ? <AboutDialog version={version} onClose={() => setShowAbout(false)} /> : null}
+      {showOwnerUnlock ? (
+        <OwnerUnlockModal
+          onUnlocked={(next) => {
+            setOwnerStatus(next);
+            setShowOwnerUnlock(false);
+            void api().backup.cloudStatus().then(setCloudStatus);
+          }}
+          onClose={() => setShowOwnerUnlock(false)}
+        />
+      ) : null}
     </div>
   );
 }

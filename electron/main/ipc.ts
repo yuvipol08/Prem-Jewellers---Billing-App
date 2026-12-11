@@ -26,7 +26,7 @@ import {
   nextInvoiceNumber,
   saveInvoice,
 } from './db/invoices';
-import { getSettings, saveSettings } from './db/settings';
+import { getOwnerPinHash, getSettings, saveSettings, setOwnerPinHash } from './db/settings';
 import {
   chooseBackupFolder,
   cloudBackup,
@@ -44,6 +44,17 @@ import {
 } from './services/backup';
 import { clearCloudSession, testCloudConnection } from './services/cloud';
 import { connectGoogleDriveOAuth } from './services/googleAuth';
+import {
+  changeOwnerPin,
+  configureOwnerPinStore,
+  createResetChallenge,
+  getOwnerStatus,
+  lockOwnerSession,
+  onOwnerStatusChange,
+  requireOwnerUnlocked,
+  resetPinWithChallenge,
+  unlockOwnerSession,
+} from './services/ownerAuth';
 import {
   buildInvoiceHtml,
   exportInvoicePdf,
@@ -85,10 +96,35 @@ function focusedWindow(): BrowserWindow | null {
 }
 
 export function registerIpcHandlers(): void {
+  configureOwnerPinStore({
+    readHash: getOwnerPinHash,
+    writeHash: setOwnerPinHash,
+  });
+
   onCloudStatusChange((status) => {
+    const visibleStatus = getOwnerStatus().unlocked
+      ? status
+      : {
+          configured: false,
+          autoSync: false,
+          syncing: false,
+          accountEmail: '',
+          lastBackupAt: null,
+          lastSyncAt: null,
+          lastError: null,
+          pendingChanges: 0,
+        };
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
-        win.webContents.send(IPC.backupStatusChanged, status);
+        win.webContents.send(IPC.backupStatusChanged, visibleStatus);
+      }
+    }
+  });
+
+  onOwnerStatusChange((status) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.ownerStatusChanged, status);
       }
     }
   });
@@ -103,7 +139,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.settingsSave,
     guarded((_event: unknown, settings: AppSettings) => {
-      const saved = saveSettings(settings);
+      const current = getSettings();
+      const next = getOwnerStatus().unlocked
+        ? settings
+        : { ...settings, googleDrive: current.googleDrive };
+      const saved = saveSettings(next);
       // Credentials may have changed — drop any cached Google OAuth token.
       clearCloudSession();
       scheduleNextAutoSync();
@@ -242,26 +282,53 @@ export function registerIpcHandlers(): void {
       return { folder };
     }),
   );
-  ipcMain.handle(IPC.backupCloudStatus, () => cloudStatus());
+  ipcMain.handle(IPC.backupCloudStatus, () => {
+    if (!getOwnerStatus().unlocked) {
+      return {
+        configured: false,
+        autoSync: false,
+        syncing: false,
+        accountEmail: '',
+        lastBackupAt: null,
+        lastSyncAt: null,
+        lastError: null,
+        pendingChanges: 0,
+      };
+    }
+    return cloudStatus();
+  });
   ipcMain.handle(
     IPC.backupCloudBackup,
-    guarded(() => cloudBackup('manual')),
+    guarded(() => {
+      requireOwnerUnlocked();
+      return cloudBackup('manual');
+    }),
   );
   ipcMain.handle(
     IPC.backupCloudRestore,
-    guarded(() => cloudRestore()),
+    guarded(() => {
+      requireOwnerUnlocked();
+      return cloudRestore();
+    }),
   );
   ipcMain.handle(
     IPC.backupTestCloud,
-    guarded(() => testCloudConnection(getSettings().googleDrive)),
+    guarded(() => {
+      requireOwnerUnlocked();
+      return testCloudConnection(getSettings().googleDrive);
+    }),
   );
   ipcMain.handle(
     IPC.backupEmergency,
-    guarded((_event: unknown, confirmation: string) => emergencyBackupAndClear(confirmation)),
+    guarded((_event: unknown, ownerPin: string) => {
+      requireOwnerUnlocked();
+      return emergencyBackupAndClear(ownerPin);
+    }),
   );
   ipcMain.handle(
     IPC.backupDriveConnect,
     guarded(async (_event: unknown, request: DriveConnectRequest) => {
+      requireOwnerUnlocked();
       const auth = await connectGoogleDriveOAuth(request.clientId, request.clientSecret);
       const saved = await saveDriveConnection({
         clientId: request.clientId,
@@ -277,10 +344,38 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.backupDriveDisconnect,
     guarded(() => {
+      requireOwnerUnlocked();
       disconnectDriveAccount();
     }),
   );
   ipcMain.handle(IPC.backupNotifyOnline, (_event, online: boolean) => {
     notifyOnlineStatus(Boolean(online));
   });
+
+  // ------------------------------------------------------------------ owner
+  ipcMain.handle(IPC.ownerStatus, () => getOwnerStatus());
+  ipcMain.handle(
+    IPC.ownerUnlock,
+    guarded((_event: unknown, pin: string) => unlockOwnerSession(pin)),
+  );
+  ipcMain.handle(
+    IPC.ownerLock,
+    guarded(() => lockOwnerSession()),
+  );
+  ipcMain.handle(
+    IPC.ownerChangePin,
+    guarded((_event: unknown, currentPin: string, newPin: string) =>
+      changeOwnerPin(currentPin, newPin),
+    ),
+  );
+  ipcMain.handle(
+    IPC.ownerResetChallenge,
+    guarded(() => createResetChallenge()),
+  );
+  ipcMain.handle(
+    IPC.ownerResetConfirm,
+    guarded((_event: unknown, responseCode: string, newPin: string) =>
+      resetPinWithChallenge(responseCode, newPin),
+    ),
+  );
 }

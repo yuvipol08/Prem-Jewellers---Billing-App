@@ -474,22 +474,30 @@ H.run('backup', async () => {
   });
 
   // ============================================================= emergency
-  group('emergency backup and clear');
+  group('emergency backup and clear (Owner PIN)');
 
-  await checkAsync('the wrong confirmation phrase changes nothing', async () => {
+  await checkAsync('a wrong or blank Owner PIN changes nothing', async () => {
     const before = invoicesDb.countInvoices();
-    await rejects(() => backup.emergencyBackupAndClear('yes'), /type "BACKUP AND CLEAR"/i);
-    await rejects(() => backup.emergencyBackupAndClear(''), /type "BACKUP AND CLEAR"/i);
+    await rejects(() => backup.emergencyBackupAndClear('000000'), /Incorrect Owner PIN/i);
+    await rejects(() => backup.emergencyBackupAndClear(''), /Enter your Owner PIN/i);
     eq(invoicesDb.countInvoices(), before, 'nothing was deleted');
   });
 
-  await checkAsync('the confirmation phrase is accepted case-insensitively but not loosely', async () => {
-    const before = invoicesDb.countInvoices();
-    await rejects(
-      () => backup.emergencyBackupAndClear('BACKUP AND CLEAR EVERYTHING'),
-      /type "BACKUP AND CLEAR"/i,
-    );
-    eq(invoicesDb.countInvoices(), before, 'nothing was deleted');
+  await checkAsync('changing the Owner PIN invalidates default PIN for Quick Erase and scrubs hash from .db', async () => {
+    const ownerAuth = mod('electron/main/services/ownerAuth.js');
+    ownerAuth.unlockOwnerSession('172003');
+    ownerAuth.changeOwnerPin('172003', '246810');
+
+    const exportedPath = path.join(scratch, 'pin-scrub.db');
+    await snapshotDb.exportCleanDatabaseFile(exportedPath);
+    const raw = fs.readFileSync(exportedPath);
+    ok(!raw.includes(Buffer.from('owner_pin_hash')), 'owner_pin_hash scrubbed from exported .db');
+
+    await rejects(() => backup.emergencyBackupAndClear('172003'), /Incorrect Owner PIN/i);
+
+    // Restore back to default PIN for subsequent tests and lock session
+    ownerAuth.changeOwnerPin('246810', '172003');
+    ownerAuth.lockOwnerSession();
   });
 
   await checkAsync('an upload failure leaves every record on the device', async () => {
@@ -497,7 +505,7 @@ H.run('backup', async () => {
     const stub = driveStub({ failOnUpload: () => true });
     try {
       await rejects(
-        () => backup.emergencyBackupAndClear('BACKUP AND CLEAR'),
+        () => backup.emergencyBackupAndClear('172003'),
         /Google Drive error|DRIVE_PERMISSION_DENIED/i,
       );
       eq(invoicesDb.countInvoices(), before, 'invoices survived a failed upload');
@@ -512,7 +520,7 @@ H.run('backup', async () => {
     const before = invoicesDb.countInvoices();
     const stub = driveStub({ corruptReadBack: true });
     try {
-      await rejects(() => backup.emergencyBackupAndClear('BACKUP AND CLEAR'), /could not be verified/i);
+      await rejects(() => backup.emergencyBackupAndClear('172003'), /could not be verified/i);
       eq(invoicesDb.countInvoices(), before, 'nothing deleted when verification fails');
     } finally {
       stub.restore();
@@ -524,7 +532,7 @@ H.run('backup', async () => {
     const saved = settingsDb.getSettings();
     settingsDb.saveSettings({ ...saved, googleDrive: { ...saved.googleDrive, enabled: false } });
     const before = invoicesDb.countInvoices();
-    await rejects(() => backup.emergencyBackupAndClear('BACKUP AND CLEAR'), /not configured/i);
+    await rejects(() => backup.emergencyBackupAndClear('172003'), /not configured/i);
     eq(invoicesDb.countInvoices(), before, 'nothing deleted');
     settingsDb.saveSettings(saved);
   });
@@ -535,7 +543,7 @@ H.run('backup', async () => {
       const invoicesBefore = invoicesDb.countInvoices();
       const totalBefore = getDb().prepare('SELECT SUM(grand_total) AS t FROM invoices').get().t;
 
-      const report = await backup.emergencyBackupAndClear('BACKUP AND CLEAR');
+      const report = await backup.emergencyBackupAndClear('172003');
       eq(report.verified, true, 'verified');
       eq(report.clearedLocalData, true, 'cleared');
       eq(report.uploadedInvoices, invoicesBefore, 'all invoices uploaded');
@@ -563,7 +571,7 @@ H.run('backup', async () => {
         invoicesDb.saveInvoice(makeInvoice({ invoiceNo: `BIG-${String(i).padStart(5, '0')}` }));
       }
 
-      const report = await backup.emergencyBackupAndClear('BACKUP AND CLEAR');
+      const report = await backup.emergencyBackupAndClear('172003');
       eq(report.verified, true, 'verified');
       eq(invoicesDb.countInvoices(), 0, 'cleared');
 
